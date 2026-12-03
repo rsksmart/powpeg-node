@@ -4,29 +4,24 @@ import static co.rsk.peg.PegUtils.getFlyoverFederationScriptPubKey;
 
 import co.rsk.bitcoinj.core.BtcTransaction;
 import co.rsk.bitcoinj.core.Coin;
-import co.rsk.bitcoinj.core.ScriptException;
 import co.rsk.bitcoinj.core.TransactionOutput;
-import co.rsk.bitcoinj.script.RedeemScriptParser;
-import co.rsk.bitcoinj.script.RedeemScriptParserFactory;
 import co.rsk.bitcoinj.script.Script;
 import co.rsk.bitcoinj.script.ScriptBuilder;
 import co.rsk.bitcoinj.script.ScriptChunk;
+import co.rsk.bitcoinj.script.ScriptOpCodes;
 import co.rsk.bitcoinj.wallet.Wallet;
+import co.rsk.crypto.Keccak256;
 import co.rsk.peg.PeginInformation;
 import co.rsk.peg.bitcoin.BitcoinUtils;
 import co.rsk.peg.btcLockSender.BtcLockSender;
 import co.rsk.peg.constants.BridgeConstants;
-import co.rsk.peg.federation.ErpFederation;
 import co.rsk.peg.federation.Federation;
 import co.rsk.peg.pegininstructions.PeginInstructionsException;
 import java.util.List;
 import java.util.Optional;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class PegUtils {
     public static final Coin MINIMUM_PEGIN_TX_VALUE = Coin.valueOf(500_000);
-    private static final Logger logger = LoggerFactory.getLogger(PegUtils.class);
     private static final int SVP_FUND_TX_OUTPUTS_WITHOUT_CHANGE = 2;
     private static final int SVP_FUND_TX_OUTPUTS_WITH_CHANGE = 3;
     private static final int SVP_SPEND_TX_INPUTS_COUNT = 2;
@@ -34,6 +29,7 @@ public class PegUtils {
     private static final int SVP_SPEND_TX_PROPOSED_FED_INPUT_INDEX = 0;
     private static final int SVP_SPEND_TX_FLYOVER_PROPOSED_FED_INPUT_INDEX = 1;
     private static final int SVP_SPEND_TX_ACTIVE_FED_OUTPUT_INDEX = 0;
+    private static final int FLYOVER_PREFIX_CHUNKS_COUNT = 2; // <derivation hash> OP_DROP
 
     private PegUtils() {}
 
@@ -53,11 +49,11 @@ public class PegUtils {
             return false;
         }
 
-        Script defaultProposedFederationP2SHScript = ((ErpFederation) proposedFederation).getDefaultP2SHScript();
         Script activeFedScript = activeFederation.getP2SHScript();
+        Script proposedFedRedeemScript = proposedFederation.getRedeemScript();
 
-        return isInputFromScript(defaultProposedFederationP2SHScript, btcTx, SVP_SPEND_TX_PROPOSED_FED_INPUT_INDEX)
-            && isInputFromScript(defaultProposedFederationP2SHScript, btcTx, SVP_SPEND_TX_FLYOVER_PROPOSED_FED_INPUT_INDEX)
+        return isInputFromRedeemScript(proposedFedRedeemScript, btcTx, SVP_SPEND_TX_PROPOSED_FED_INPUT_INDEX)
+            && isInputFromRedeemScript(proposedFedRedeemScript, btcTx, SVP_SPEND_TX_FLYOVER_PROPOSED_FED_INPUT_INDEX)
             && isOutputToScript(activeFedScript, btcTx.getOutput(SVP_SPEND_TX_ACTIVE_FED_OUTPUT_INDEX));
     }
 
@@ -115,10 +111,10 @@ public class PegUtils {
     }
 
     public static boolean isPegOutTx(BtcTransaction btcTx, Federation activeFederation) {
-        Script fedStandardP2SHScript = ((ErpFederation) activeFederation).getDefaultP2SHScript();
+        Script activeFedRedeemScript = activeFederation.getRedeemScript();
         int inputsSize = btcTx.getInputs().size();
         for (int i = 0; i < inputsSize; i++) {
-            if (isInputFromScript(fedStandardP2SHScript, btcTx, i)) {
+            if (isInputFromRedeemScript(activeFedRedeemScript, btcTx, i)) {
                 return true;
             }
         }
@@ -126,36 +122,44 @@ public class PegUtils {
         return false;
     }
 
-    private static boolean isInputFromScript(Script expectedSpendingScript, BtcTransaction btcTx, int inputIndex) {
-        Optional<Script> redeemScriptOptional = BitcoinUtils.extractRedeemScriptFromInput(btcTx, inputIndex);
-        if (redeemScriptOptional.isEmpty()) {
+    private static boolean isInputFromRedeemScript(Script expectedRedeemScript, BtcTransaction btcTx, int inputIndex) {
+        Optional<Script> inputRedeemScriptOptional = BitcoinUtils.extractRedeemScriptFromInput(btcTx, inputIndex);
+        if (inputRedeemScriptOptional.isEmpty()) {
             return false;
         }
 
-        List<ScriptChunk> redeemScriptChunks = redeemScriptOptional.get().getChunks();
-        // Extract standard redeem script chunks since the registered utxo could be from a fast bridge or erp federation
-        try {
-            RedeemScriptParser redeemScriptParser = RedeemScriptParserFactory.get(redeemScriptChunks);
-            redeemScriptChunks = redeemScriptParser.extractStandardRedeemScriptChunks();
-        } catch (ScriptException e) {
-            logger.debug("[isInputFromScript] There is no redeem script", e);
+        Script inputRedeemScript = inputRedeemScriptOptional.get();
+        // Extract internal redeem script chunks if the input is from a flyover fed script
+        List<ScriptChunk> inputRedeemScriptChunks = inputRedeemScript.getChunks();
+        if (hasFlyoverPrefix(inputRedeemScriptChunks)) {
+            List<ScriptChunk> internalRedeemScriptChunks = inputRedeemScriptChunks.subList(FLYOVER_PREFIX_CHUNKS_COUNT, inputRedeemScriptChunks.size());
+            inputRedeemScript = new ScriptBuilder().addChunks(internalRedeemScriptChunks).build();
+        }
+
+        return inputRedeemScript.equals(expectedRedeemScript);
+    }
+
+    private static boolean hasFlyoverPrefix(List<ScriptChunk> chunks) {
+        if (chunks.size() < FLYOVER_PREFIX_CHUNKS_COUNT) {
             return false;
         }
 
-        Script redeemScript = new ScriptBuilder().addChunks(redeemScriptChunks).build();
-        Script p2shOutputScript = ScriptBuilder.createP2SHOutputScript(redeemScript);
-        Script p2wshOutputScript = ScriptBuilder.createP2SHP2WSHOutputScript(redeemScript);
-        return expectedSpendingScript.equals(p2shOutputScript) || expectedSpendingScript.equals(p2wshOutputScript);
+        ScriptChunk derivationHashChunk = chunks.get(0);
+        ScriptChunk opDropChunk = chunks.get(1);
+        return derivationHashChunk.data != null
+            && derivationHashChunk.data.length == Keccak256.HASH_LEN
+            && opDropChunk.equalsOpCode(ScriptOpCodes.OP_DROP);
     }
 
     private static boolean allTxInputsAreFromFed(BtcTransaction btcTx, Federation federation) {
-        Script fedStandardP2SHScript = ((ErpFederation) federation).getDefaultP2SHScript();
         int inputsSize = btcTx.getInputs().size();
         if (inputsSize == 0) {
             return false;
         }
+
+        Script fedRedeemScript = federation.getRedeemScript();
         for (int i = 0; i < inputsSize; i++) {
-            if (!isInputFromScript(fedStandardP2SHScript, btcTx, i)) {
+            if (!isInputFromRedeemScript(fedRedeemScript, btcTx, i)) {
                 return false;
             }
         }

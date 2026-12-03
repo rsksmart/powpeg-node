@@ -13,6 +13,7 @@ import static co.rsk.federate.bitcoin.BitcoinTestUtils.createTxFromP2pkh;
 import static co.rsk.peg.PegUtils.getFlyoverFederationRedeemScript;
 import static co.rsk.peg.PegUtils.getFlyoverFederationScriptPubKey;
 import static co.rsk.peg.bitcoin.BitcoinUtils.addSpendingFederationBaseScript;
+import static co.rsk.peg.bitcoin.BitcoinUtils.buildSegwitScriptSig;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -21,10 +22,13 @@ import co.rsk.bitcoinj.core.BtcECKey;
 import co.rsk.bitcoinj.core.BtcTransaction;
 import co.rsk.bitcoinj.core.Coin;
 import co.rsk.bitcoinj.core.NetworkParameters;
+import co.rsk.bitcoinj.core.TransactionWitness;
 import co.rsk.bitcoinj.script.Script;
 import co.rsk.bitcoinj.script.ScriptBuilder;
+import co.rsk.bitcoinj.script.ScriptOpCodes;
 import co.rsk.crypto.Keccak256;
 import co.rsk.federate.signing.utils.TestUtils;
+import co.rsk.peg.bitcoin.P2shErpRedeemScriptBuilder;
 import co.rsk.peg.constants.BridgeConstants;
 import co.rsk.peg.constants.BridgeMainNetConstants;
 import co.rsk.peg.federation.Federation;
@@ -42,15 +46,18 @@ class PegUtilsTest {
     private static final BridgeConstants BRIDGE_MAINNET_CONSTANTS = BridgeMainNetConstants.getInstance();
     private static final NetworkParameters MAINNET_BTC_PARAMS = BRIDGE_MAINNET_CONSTANTS.getBtcParams();
     private static final Coin SVP_FUND_TX_OUTPUTS_VALUE = BRIDGE_MAINNET_CONSTANTS.getSvpFundTxOutputsValue();
+    private static final long EMERGENCY_CSV_VALUE = BRIDGE_MAINNET_CONSTANTS.getFederationConstants().getErpFedActivationDelay();
     private static final Coin CHANGE_VALUE = Coin.COIN;
     private static final Coin USER_OUTPUT_VALUE = Coin.valueOf(100_000);
     private static final Coin EXTRA_OUTPUT_VALUE = Coin.valueOf(50_000);
     private static final int FEDERATION_SIZE = 20;
     private static final int ANOTHER_FEDERATION_SIZE = 15;
+    private static final int EMERGENCY_THRESHOLD = 1;
     // derivation hash of a flyover peg-in, unrelated to the proposed federation flyover prefix
     private static final Keccak256 ANOTHER_FLYOVER_PREFIX = new Keccak256(
         "0000000000000000000000000000000000000000000000000000000000000002"
     );
+    private static final BtcECKey KEY = TestUtils.getBtcEcKeyFromSeed("key");
 
     @Nested
     class IsSVPFundTxTest {
@@ -89,7 +96,7 @@ class PegUtilsTest {
             // arrange
             BtcTransaction svpFundTx = new BtcTransaction(MAINNET_BTC_PARAMS);
             addInputFromFederation(svpFundTx, activeFederation, 1);
-            addSvpFundOutputs(svpFundTx);
+            addSvpFundTxOutputs(svpFundTx);
 
             // act & assert
             assertIsSVPFundTx(svpFundTx, proposedFederation, activeFederation);
@@ -102,7 +109,7 @@ class PegUtilsTest {
             addInputFromFederation(svpFundTx, activeFederation, 1);
             addInputFromFederation(svpFundTx, activeFederation, 2);
             addInputFromFederation(svpFundTx, activeFederation, 3);
-            addSvpFundOutputs(svpFundTx);
+            addSvpFundTxOutputs(svpFundTx);
             addChangeOutput(svpFundTx);
 
             // act & assert
@@ -116,7 +123,7 @@ class PegUtilsTest {
             BtcTransaction svpFundTx = new BtcTransaction(MAINNET_BTC_PARAMS);
             addInputFromFederation(svpFundTx, activeFederation, 1);
             addInputFromFlyoverFederation(svpFundTx, activeFederation);
-            addSvpFundOutputs(svpFundTx);
+            addSvpFundTxOutputs(svpFundTx);
             addChangeOutput(svpFundTx);
 
             // act & assert
@@ -127,7 +134,7 @@ class PegUtilsTest {
         void isSVPFundTx_withoutInputs_shouldReturnFalse() {
             // arrange
             BtcTransaction btcTx = new BtcTransaction(MAINNET_BTC_PARAMS);
-            addSvpFundOutputs(btcTx);
+            addSvpFundTxOutputs(btcTx);
             addChangeOutput(btcTx);
 
             // act & assert
@@ -139,7 +146,7 @@ class PegUtilsTest {
             // arrange
             BtcTransaction btcTx = new BtcTransaction(MAINNET_BTC_PARAMS);
             addInputFromUser(btcTx);
-            addSvpFundOutputs(btcTx);
+            addSvpFundTxOutputs(btcTx);
             addChangeOutput(btcTx);
 
             // act & assert
@@ -153,7 +160,7 @@ class PegUtilsTest {
             // a different outpoint than the one spent by the user input
             addInputFromFederation(btcTx, activeFederation, 2);
             addInputFromUser(btcTx);
-            addSvpFundOutputs(btcTx);
+            addSvpFundTxOutputs(btcTx);
             addChangeOutput(btcTx);
 
             // act & assert
@@ -166,7 +173,7 @@ class PegUtilsTest {
             Federation retiringFederation = TestUtils.createP2shP2wshErpFederation(MAINNET_BTC_PARAMS, ANOTHER_FEDERATION_SIZE);
             BtcTransaction btcTx = new BtcTransaction(MAINNET_BTC_PARAMS);
             addInputFromFederation(btcTx, retiringFederation, 1);
-            addSvpFundOutputs(btcTx);
+            addSvpFundTxOutputs(btcTx);
             addChangeOutput(btcTx);
 
             // act & assert
@@ -178,7 +185,7 @@ class PegUtilsTest {
             // arrange
             BtcTransaction btcTx = new BtcTransaction(MAINNET_BTC_PARAMS);
             addInputFromFederation(btcTx, proposedFederation, 1);
-            addSvpFundOutputs(btcTx);
+            addSvpFundTxOutputs(btcTx);
             addChangeOutput(btcTx);
 
             // act & assert
@@ -201,7 +208,7 @@ class PegUtilsTest {
             // arrange
             BtcTransaction btcTx = new BtcTransaction(MAINNET_BTC_PARAMS);
             addInputFromFederation(btcTx, activeFederation, 1);
-            addSvpFundOutputs(btcTx);
+            addSvpFundTxOutputs(btcTx);
             addChangeOutput(btcTx);
             btcTx.addOutput(USER_OUTPUT_VALUE, userAddress);
 
@@ -347,7 +354,7 @@ class PegUtilsTest {
             // arrange
             BtcTransaction btcTx = new BtcTransaction(MAINNET_BTC_PARAMS);
             addInputFromFederation(btcTx, activeFederation, 1);
-            addSvpFundOutputs(btcTx);
+            addSvpFundTxOutputs(btcTx);
             btcTx.addOutput(CHANGE_VALUE, userAddress);
 
             // act & assert
@@ -406,6 +413,20 @@ class PegUtilsTest {
             assertIsNotSVPFundTx(svpSpendTx, proposedFederation, activeFederation);
         }
 
+        @Test
+        void isSVPFundTx_withWrongRedeemScript_shouldReturnFalse() {
+            // arrange
+            Script wrongRedeemScript = buildWrongRedeemScript(activeFederation);
+
+            BtcTransaction btcTx = new BtcTransaction(MAINNET_BTC_PARAMS);
+            addInputSpendingMultiSigRedeemScript(btcTx, wrongRedeemScript, activeFederation.getFormatVersion());
+            addSvpFundTxOutputs(btcTx);
+            addChangeOutput(btcTx);
+
+            // act & assert
+            assertIsNotSVPFundTx(btcTx, proposedFederation, activeFederation);
+        }
+
         private BtcTransaction getTransactionWithTwoOutputs(Address destination) {
             BtcTransaction pegin = createTxFromP2pkh(MAINNET_BTC_PARAMS);
             addOutputToFedWithMinimumPeginValue(pegin, destination);
@@ -413,13 +434,276 @@ class PegUtilsTest {
             return pegin;
         }
 
-        private void addSvpFundOutputs(BtcTransaction btcTx) {
+        private void addSvpFundTxOutputs(BtcTransaction btcTx) {
             btcTx.addOutput(SVP_FUND_TX_OUTPUTS_VALUE, proposedFederationAddress);
             btcTx.addOutput(SVP_FUND_TX_OUTPUTS_VALUE, flyoverProposedFederationAddress);
         }
 
         private void addChangeOutput(BtcTransaction btcTx) {
             btcTx.addOutput(CHANGE_VALUE, activeFederation.getAddress());
+        }
+    }
+
+    @Nested
+    class IsPegOutTxTest {
+        private Federation activeFederation;
+        private BtcTransaction btcTx;
+
+        @BeforeEach
+        void setUp() {
+            activeFederation = TestUtils.createP2shP2wshErpFederation(MAINNET_BTC_PARAMS, FEDERATION_SIZE);
+            Address userAddress = createP2PKHAddress(MAINNET_BTC_PARAMS, "user");
+
+            btcTx = new BtcTransaction(MAINNET_BTC_PARAMS);
+            btcTx.addOutput(USER_OUTPUT_VALUE, userAddress);
+            btcTx.addOutput(CHANGE_VALUE, activeFederation.getAddress());
+        }
+
+        @Test
+        void isPegOutTx_withPegout_shouldReturnTrue() {
+            // arrange
+            addInputFromFederation(btcTx, activeFederation, 1);
+
+            // act
+            boolean isPegout = isPegOutTx(btcTx, activeFederation);
+
+            // assert
+            assertTrue(isPegout);
+        }
+
+        @Test
+        void isPegOutTx_withFlyoverRedeemScript_shouldReturnTrue() {
+            // arrange
+            addInputFromFlyoverFederation(btcTx, activeFederation);
+
+            // act
+            boolean isPegout = isPegOutTx(btcTx, activeFederation);
+
+            // assert
+            assertTrue(isPegout);
+        }
+
+        @Test
+        void isPegOutTx_withWrongRedeemScript_shouldReturnFalse() {
+            // arrange
+            Script wrongRedeemScript = buildWrongRedeemScript(activeFederation);
+            addInputSpendingMultiSigRedeemScript(btcTx, wrongRedeemScript, activeFederation.getFormatVersion());
+
+            // act
+            boolean isPegout = isPegOutTx(btcTx, activeFederation);
+
+            // assert
+            assertFalse(isPegout);
+        }
+
+        @Test
+        void isPegOutTx_withEmptyRedeemScript_shouldReturnFalse() {
+            // arrange
+            Script emptyRedeemScript = new ScriptBuilder().build();
+            addInputSpendingCustomRedeemScript(btcTx, emptyRedeemScript);
+
+            // act
+            boolean isPegout = isPegOutTx(btcTx, activeFederation);
+
+            // assert
+            assertFalse(isPegout);
+        }
+
+        @Test
+        void isPegOutTx_withRedeemScriptFromAnotherFederation_shouldReturnFalse() {
+            // arrange
+            Federation anotherFederation = TestUtils.createP2shP2wshErpFederation(MAINNET_BTC_PARAMS, ANOTHER_FEDERATION_SIZE);
+            addInputFromFederation(btcTx, anotherFederation, 1);
+
+            // act
+            boolean isPegout = isPegOutTx(btcTx, activeFederation);
+
+            // assert
+            assertFalse(isPegout);
+        }
+
+        @Test
+        void isPegOutTx_withTwoFlyoverPrefixes_shouldReturnFalse() {
+            // arrange
+            Script flyoverRedeemScript = getFlyoverFederationRedeemScript(ANOTHER_FLYOVER_PREFIX, activeFederation.getRedeemScript());
+            Script redeemScriptWithTwoFlyoverPrefixes = new ScriptBuilder()
+                .data(ANOTHER_FLYOVER_PREFIX.getBytes())
+                .op(ScriptOpCodes.OP_DROP)
+                .addChunks(flyoverRedeemScript.getChunks())
+                .build();
+            addInputSpendingCustomRedeemScript(btcTx, redeemScriptWithTwoFlyoverPrefixes);
+
+            // act
+            boolean isPegout = isPegOutTx(btcTx, activeFederation);
+
+            // assert
+            assertFalse(isPegout);
+        }
+
+        @Test
+        void isPegOutTx_withPrefixNotFollowedByOpDrop_shouldReturnFalse() {
+            // arrange
+            Script redeemScriptWithPrefixNotFollowedByOpDrop = new ScriptBuilder()
+                .data(ANOTHER_FLYOVER_PREFIX.getBytes())
+                .op(ScriptOpCodes.OP_NOP)
+                .addChunks(activeFederation.getRedeemScript().getChunks())
+                .build();
+            addInputSpendingCustomRedeemScript(btcTx, redeemScriptWithPrefixNotFollowedByOpDrop);
+
+            // act
+            boolean isPegout = isPegOutTx(btcTx, activeFederation);
+
+            // assert
+            assertFalse(isPegout);
+        }
+
+        @Test
+        void isPegOutTx_withPrefixOfInvalidLength_shouldReturnFalse() {
+            // arrange
+            byte[] flyoverPrefix = ANOTHER_FLYOVER_PREFIX.getBytes();
+            byte[] prefixOfInvalidLength = Arrays.copyOf(flyoverPrefix, flyoverPrefix.length - 1);
+            Script redeemScriptWithPrefixOfInvalidLength = new ScriptBuilder()
+                .data(prefixOfInvalidLength)
+                .op(ScriptOpCodes.OP_DROP)
+                .addChunks(activeFederation.getRedeemScript().getChunks())
+                .build();
+            addInputSpendingCustomRedeemScript(btcTx, redeemScriptWithPrefixOfInvalidLength);
+
+            // act
+            boolean isPegout = isPegOutTx(btcTx, activeFederation);
+
+            // assert
+            assertFalse(isPegout);
+        }
+
+        @Test
+        void isPegOutTx_withUnparseableRedeemScript_shouldReturnFalse() {
+            // arrange
+            byte[] unparseableRedeemScriptProgram = { (byte) ScriptOpCodes.OP_PUSHDATA1 };
+
+            int inputIndex = 0;
+            btcTx.addInput(createHash(1), 0, new ScriptBuilder().build());
+            TransactionWitness witness = TransactionWitness.of(List.of(unparseableRedeemScriptProgram));
+            btcTx.setWitness(inputIndex, witness);
+
+            // act
+            boolean isPegout = isPegOutTx(btcTx, activeFederation);
+
+            // assert
+            assertFalse(isPegout);
+        }
+    }
+
+    @Nested
+    class IsSVPSpendTxTest {
+        private Federation activeFederation;
+        private Federation proposedFederation;
+        private BtcTransaction svpSpendTx;
+
+        @BeforeEach
+        void setUp() {
+            activeFederation = TestUtils.createP2shP2wshErpFederation(MAINNET_BTC_PARAMS, FEDERATION_SIZE);
+            proposedFederation = TestUtils.createP2shP2wshErpFederation(MAINNET_BTC_PARAMS, ANOTHER_FEDERATION_SIZE);
+            svpSpendTx = createSVPSpendTx(BRIDGE_MAINNET_CONSTANTS, activeFederation, proposedFederation);
+        }
+
+        @Test
+        void isSVPSpendTx_withSvpSpendTx_shouldReturnTrue() {
+            // act
+            boolean isSvpSpendTx = isSVPSpendTx(svpSpendTx, proposedFederation, activeFederation);
+
+            // assert
+            assertTrue(isSvpSpendTx);
+        }
+
+        @Test
+        void isSVPSpendTx_withWrongRedeemScript_shouldReturnFalse() {
+            // arrange
+            Script wrongRedeemScript = buildWrongRedeemScript(proposedFederation);
+
+            int proposedFederationInputIndex = 0;
+            addSpendingFederationBaseScript(svpSpendTx, proposedFederationInputIndex, wrongRedeemScript, proposedFederation.getFormatVersion());
+
+            // act
+            boolean isSvpSpendTx = isSVPSpendTx(svpSpendTx, proposedFederation, activeFederation);
+
+            // assert
+            assertFalse(isSvpSpendTx);
+        }
+
+        @Test
+        void isSVPSpendTx_withWrongFlyoverRedeemScript_shouldReturnFalse() {
+            // arrange
+            Script wrongRedeemScript = buildWrongRedeemScript(proposedFederation);
+            Script wrongFlyoverRedeemScript = getFlyoverFederationRedeemScript(
+                BRIDGE_MAINNET_CONSTANTS.getProposedFederationFlyoverPrefix(),
+                wrongRedeemScript
+            );
+
+            int flyoverInputIndex = 1;
+            addSpendingFederationBaseScript(svpSpendTx, flyoverInputIndex, wrongFlyoverRedeemScript, proposedFederation.getFormatVersion());
+
+            // act
+            boolean isSvpSpendTx = isSVPSpendTx(svpSpendTx, proposedFederation, activeFederation);
+
+            // assert
+            assertFalse(isSvpSpendTx);
+        }
+    }
+
+    @Nested
+    class IsMigrationTxTest {
+        private static final Coin MIGRATED_VALUE = Coin.COIN;
+
+        private Federation retiringFederation;
+        private Federation activeFederation;
+        private BtcTransaction migrationTx;
+
+        @BeforeEach
+        void setUp() {
+            retiringFederation = TestUtils.createP2shP2wshErpFederation(MAINNET_BTC_PARAMS, ANOTHER_FEDERATION_SIZE);
+            activeFederation = TestUtils.createP2shP2wshErpFederation(MAINNET_BTC_PARAMS, FEDERATION_SIZE);
+
+            migrationTx = new BtcTransaction(MAINNET_BTC_PARAMS);
+            migrationTx.addOutput(MIGRATED_VALUE, activeFederation.getAddress());
+        }
+
+        @Test
+        void isMigrationTx_withMigration_shouldReturnTrue() {
+            // arrange
+            addInputFromFederation(migrationTx, retiringFederation, 1);
+
+            // act
+            boolean isMigration = isMigrationTx(migrationTx, retiringFederation, activeFederation);
+
+            // assert
+            assertTrue(isMigration);
+        }
+
+        @Test
+        void isMigrationTx_withMigrationWithFlyoverInput_shouldReturnTrue() {
+            // arrange
+            addInputFromFederation(migrationTx, retiringFederation, 1);
+            addInputFromFlyoverFederation(migrationTx, retiringFederation);
+
+            // act
+            boolean isMigration = isMigrationTx(migrationTx, retiringFederation, activeFederation);
+
+            // assert
+            assertTrue(isMigration);
+        }
+
+        @Test
+        void isMigrationTx_withWrongRedeemScript_shouldReturnFalse() {
+            // arrange
+            Script wrongRedeemScript = buildWrongRedeemScript(retiringFederation);
+            addInputSpendingMultiSigRedeemScript(migrationTx, wrongRedeemScript, retiringFederation.getFormatVersion());
+
+            // act
+            boolean isMigration = isMigrationTx(migrationTx, retiringFederation, activeFederation);
+
+            // assert
+            assertFalse(isMigration);
         }
     }
 
@@ -529,6 +813,29 @@ class PegUtilsTest {
         int inputIndex = btcTx.getInputs().size() - 1;
         Script flyoverRedeemScript = getFlyoverFederationRedeemScript(ANOTHER_FLYOVER_PREFIX, federation.getRedeemScript());
         addSpendingFederationBaseScript(btcTx, inputIndex, flyoverRedeemScript, federation.getFormatVersion());
+    }
+
+    private static Script buildWrongRedeemScript(Federation federation) {
+        return P2shErpRedeemScriptBuilder.builder().of(
+            federation.getBtcPublicKeys(),
+            federation.getNumberOfSignaturesRequired(),
+            List.of(KEY),
+            EMERGENCY_THRESHOLD,
+            EMERGENCY_CSV_VALUE
+        );
+    }
+
+    private static void addInputSpendingMultiSigRedeemScript(BtcTransaction btcTx, Script redeemScript, int formatVersion) {
+        btcTx.addInput(createHash(1), 0, new ScriptBuilder().build());
+        int inputIndex = btcTx.getInputs().size() - 1;
+        addSpendingFederationBaseScript(btcTx, inputIndex, redeemScript, formatVersion);
+    }
+
+    private static void addInputSpendingCustomRedeemScript(BtcTransaction btcTx, Script redeemScript) {
+        btcTx.addInput(createHash(1), 0, buildSegwitScriptSig(redeemScript));
+        int inputIndex = btcTx.getInputs().size() - 1;
+        TransactionWitness witness = TransactionWitness.of(List.of(redeemScript.getProgram()));
+        btcTx.setWitness(inputIndex, witness);
     }
 
     private static void addInputFromUser(BtcTransaction btcTx) {
