@@ -1,5 +1,6 @@
 package co.rsk.federate;
 
+import static co.rsk.federate.PegUtils.MINIMUM_PEGIN_TX_VALUE;
 import static co.rsk.federate.bitcoin.BitcoinTestUtils.*;
 import static co.rsk.federate.utils.ClientProofsAssertions.*;
 import static co.rsk.peg.federation.FederationChangeResponseCode.FEDERATION_NON_EXISTENT;
@@ -14,10 +15,12 @@ import co.rsk.cli.CliArgs;
 import co.rsk.config.*;
 import co.rsk.federate.adapter.ThinConverter;
 import co.rsk.federate.bitcoin.*;
+import co.rsk.federate.btcreleaseclient.BtcReleaseClient;
 import co.rsk.federate.config.PowpegNodeSystemProperties;
 import co.rsk.federate.io.*;
 import co.rsk.federate.mock.*;
 import co.rsk.federate.signing.utils.TestUtils;
+import co.rsk.federate.watcher.FederationWatcherListenerImpl;
 import co.rsk.net.NodeBlockProcessor;
 import co.rsk.peg.btcLockSender.*;
 import co.rsk.peg.btcLockSender.BtcLockSender.TxSenderAddressType;
@@ -48,6 +51,7 @@ import org.ethereum.config.blockchain.upgrades.ConsensusRule;
 import org.ethereum.util.ByteUtil;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 import org.mockito.internal.util.MockUtil;
 import org.spongycastle.util.encoders.Hex;
 
@@ -55,6 +59,7 @@ class BtcToRskClientTest {
     private static final BridgeConstants BRIDGE_MAINNET_CONSTANTS = BridgeMainNetConstants.getInstance();
     private static final String MAINNET_BTC_PARAMS_STRING = BRIDGE_MAINNET_CONSTANTS.getBtcParamsString();
     private static final co.rsk.bitcoinj.core.NetworkParameters MAINNET_BTC_PARAMS = BRIDGE_MAINNET_CONSTANTS.getBtcParams();
+    private static final NetworkParameters MAINNET_PARAMS = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING);
 
     private int nhash = 0;
     private ActivationConfig activationConfig;
@@ -266,6 +271,7 @@ class BtcToRskClientTest {
 
         assertEquals(block.getHash(), proof.getBlockHash());
         assertEquals(client.generatePMT(block, tx), proof.getPartialMerkleTree());
+        assertEquals(client.generatePMTForTxId(block, tx), proof.getNonWitnessPartialMerkleTree());
     }
 
     @Test
@@ -292,6 +298,7 @@ class BtcToRskClientTest {
 
         assertEquals(block.getHash(), proof.getBlockHash());
         assertEquals(client.generatePMT(block, tx), proof.getPartialMerkleTree());
+        assertEquals(client.generatePMTForTxId(block, tx), proof.getNonWitnessPartialMerkleTree());
     }
 
     @Test
@@ -322,6 +329,7 @@ class BtcToRskClientTest {
 
         assertEquals(block.getHash(), proof.getBlockHash());
         assertEquals(client.generatePMT(block, tx), proof.getPartialMerkleTree());
+        assertEquals(client.generatePMTForTxId(block, tx), proof.getNonWitnessPartialMerkleTree());
     }
 
     @Test
@@ -353,6 +361,7 @@ class BtcToRskClientTest {
 
         assertEquals(block.getHash(), proof.getBlockHash());
         assertEquals(client.generatePMT(block, tx), proof.getPartialMerkleTree());
+        assertEquals(client.generatePMTForTxId(block, tx), proof.getNonWitnessPartialMerkleTree());
 
         proofs = txs.get(tx2.getTxId());
 
@@ -364,6 +373,7 @@ class BtcToRskClientTest {
 
         assertEquals(block.getHash(), proof.getBlockHash());
         assertEquals(client.generatePMT(block, tx2), proof.getPartialMerkleTree());
+        assertEquals(client.generatePMTForTxId(block, tx2), proof.getNonWitnessPartialMerkleTree());
     }
 
     @Test
@@ -394,6 +404,7 @@ class BtcToRskClientTest {
 
         assertEquals(block.getHash(), proof.getBlockHash());
         assertEquals(client.generatePMT(block, tx), proof.getPartialMerkleTree());
+        assertEquals(client.generatePMTForTxId(block, tx), proof.getNonWitnessPartialMerkleTree());
     }
 
     @Test
@@ -424,11 +435,13 @@ class BtcToRskClientTest {
 
         assertEquals(block1.getHash(), proof1.getBlockHash());
         assertEquals(client.generatePMT(block1, tx), proof1.getPartialMerkleTree());
+        assertEquals(client.generatePMTForTxId(block1, tx), proof1.getNonWitnessPartialMerkleTree());
 
         Proof proof2 = proofs.get(1);
 
         assertEquals(block2.getHash(), proof2.getBlockHash());
         assertEquals(client.generatePMT(block2, tx), proof2.getPartialMerkleTree());
+        assertEquals(client.generatePMTForTxId(block2, tx), proof2.getNonWitnessPartialMerkleTree());
     }
 
     @Test
@@ -510,6 +523,28 @@ class BtcToRskClientTest {
         assertTrue(btcToRskClientFileData.getTransactionProofs().get(segwitTx.getWTxId()).stream().anyMatch(b -> b.getBlockHash().equals(block.getHash())));
         assertTrue(btcToRskClientFileData.getCoinbaseInformationMap().containsKey(block.getHash()));
         assertEquals(coinbaseTx, btcToRskClientFileData.getCoinbaseInformationMap().get(block.getHash()).getCoinbaseTransaction());
+    }
+
+    @Test
+    void onBlock_withNonSegwitTransaction_shouldStoreEqualPMTForWTxIdAndPMTForTxId() throws Exception {
+        // arrange
+        Transaction nonSegwitTx = getTx(false);
+        Block block = createBlock(createTransaction(), nonSegwitTx);
+        BtcToRskClient client = createClientWithMocks();
+        client.onTransaction(nonSegwitTx);
+        assertFalse(nonSegwitTx.hasWitnesses());
+        assertEquals(nonSegwitTx.getTxId(), nonSegwitTx.getWTxId());
+
+        // act
+        client.onBlock(block);
+
+        // assert
+        Proof proof = client.getTransactionsToSendToRsk().get(nonSegwitTx.getWTxId()).get(0);
+        assertEquals(proof.getPartialMerkleTree(), proof.getNonWitnessPartialMerkleTree());
+
+        List<Sha256Hash> hashesInNonWitnessPartialMerkleTree = new ArrayList<>();
+        proof.getNonWitnessPartialMerkleTree().getTxnHashAndMerkleRoot(hashesInNonWitnessPartialMerkleTree);
+        assertEquals(Collections.singletonList(nonSegwitTx.getTxId()), hashesInNonWitnessPartialMerkleTree);
     }
 
     @Test
@@ -1431,8 +1466,161 @@ class BtcToRskClientTest {
 
     @Nested
     @TestInstance(TestInstance.Lifecycle.PER_METHOD)
+    class OnBlockProofs {
+        private static final int FEDERATION_MEMBERS_SIZE = 20;
+
+        private final Federation activeFederation = TestUtils.createP2shP2wshErpFederation(MAINNET_BTC_PARAMS, FEDERATION_MEMBERS_SIZE);
+
+        @TempDir
+        private Path tempDir;
+        private BtcToRskClientFileStorage btcToRskClientFileStorage;
+        private BtcToRskClient client;
+
+        @BeforeEach
+        void setUp() throws Exception {
+            co.rsk.bitcoinj.core.Context.propagate(new co.rsk.bitcoinj.core.Context(MAINNET_BTC_PARAMS));
+
+            PowpegNodeSystemProperties config = mock(PowpegNodeSystemProperties.class);
+            when(config.databaseDir()).thenReturn(tempDir.toAbsolutePath().toString());
+            DirectoryStorageInfo directoryStorageInfo = new BtcToRskClientDirectoryStorageInfo(config);
+            btcToRskClientFileStorage = new BtcToRskClientFileStorageFactory(directoryStorageInfo).forActive();
+
+            FederatorSupport federatorSupportMock = mock(FederatorSupport.class);
+            when(federatorSupportMock.getConfigForBestBlock()).thenReturn(activationsForBlock);
+
+            client = BtcToRskClientBuilder.builder()
+                .withFederatorSupport(federatorSupportMock)
+                .withFederation(activeFederation)
+                .withBridgeConstants(BRIDGE_MAINNET_CONSTANTS)
+                .withBtcToRskClientFileStorage(btcToRskClientFileStorage)
+                .withActivationConfig(activationConfig)
+                .build();
+        }
+
+        @Test
+        void onBlock_withSegwitTransaction_shouldStoreProofWithBothPMTs() throws Exception {
+            // arrange
+            BtcTransaction segwitPeginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
+            addOutputToFedWithMinimumPeginValue(segwitPeginBtcTx, activeFederation.getAddress());
+            Transaction segwitPegin = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, segwitPeginBtcTx);
+
+            client.onTransaction(segwitPegin);
+            Block block = createBlock(segwitPegin);
+
+            // act
+            client.onBlock(block);
+
+            // assert
+            assertSegwitProofIsStored(segwitPegin, block);
+        }
+
+        @Test
+        void onBlock_withSegwitAndNonSegwitTransactions_shouldStoreProofForEachTransaction() throws Exception {
+            // arrange
+            BtcTransaction segwitPeginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
+            addOutputToFedWithMinimumPeginValue(segwitPeginBtcTx, activeFederation.getAddress());
+            Transaction segwitPegin = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, segwitPeginBtcTx);
+
+            BtcTransaction nonSegwitPeginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
+            addOutputToFedWithMinimumPeginValue(nonSegwitPeginBtcTx, activeFederation.getAddress());
+            Transaction nonSegwitPegin = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, nonSegwitPeginBtcTx);
+
+            client.onTransaction(segwitPegin);
+            client.onTransaction(nonSegwitPegin);
+            Block block = createBlock(segwitPegin, nonSegwitPegin);
+
+            // act
+            client.onBlock(block);
+
+            // assert
+            assertSegwitProofIsStored(segwitPegin, block);
+            assertNonSegwitProofIsStored(nonSegwitPegin, block);
+        }
+
+        @Test
+        void onBlock_withManyTransactions_shouldStoreProofsOnlyForWatchedTransactionsCoveringEachOne() throws Exception {
+            // arrange
+            BtcTransaction unwatchedPeginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
+            addOutputToFedWithMinimumPeginValue(unwatchedPeginBtcTx, activeFederation.getAddress());
+            Transaction unwatchedPegin = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, unwatchedPeginBtcTx);
+
+            BtcTransaction firstWatchedPeginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
+            addOutputToFedWithMinimumPeginValue(firstWatchedPeginBtcTx, activeFederation.getAddress());
+            Transaction firstWatchedPegin = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, firstWatchedPeginBtcTx);
+
+            BtcTransaction anotherUnwatchedPeginBtcTx = createTxFromP2wpkh(MAINNET_BTC_PARAMS);
+            addOutputToFedWithMinimumPeginValue(anotherUnwatchedPeginBtcTx, activeFederation.getAddress());
+            Transaction anotherUnwatchedPegin = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, anotherUnwatchedPeginBtcTx);
+
+            BtcTransaction secondWatchedPeginBtcTx = createTxFromP2wshMultiSig(MAINNET_BTC_PARAMS);
+            addOutputToFedWithMinimumPeginValue(secondWatchedPeginBtcTx, activeFederation.getAddress());
+            Transaction secondWatchedPegin = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, secondWatchedPeginBtcTx);
+
+            client.onTransaction(firstWatchedPegin);
+            client.onTransaction(secondWatchedPegin);
+            Block block = createBlock(unwatchedPegin, firstWatchedPegin, anotherUnwatchedPegin, secondWatchedPegin);
+
+            // act
+            client.onBlock(block);
+
+            // assert
+            Map<Sha256Hash, List<Proof>> storedProofs = btcToRskClientFileStorage.read(MAINNET_PARAMS).getData().getTransactionProofs();
+            assertEquals(Set.of(firstWatchedPegin.getWTxId(), secondWatchedPegin.getWTxId()), storedProofs.keySet());
+
+            assertSegwitProofIsStored(firstWatchedPegin, block);
+            assertSegwitProofIsStored(secondWatchedPegin, block);
+        }
+
+        private Block createBlock(Transaction... txs) {
+            List<Transaction> blockTxs = new ArrayList<>();
+            // the witness root ignores the coinbase content, so any coinbase works to calculate it
+            BtcTransaction anyCoinbase = createCoinbaseTransactionWithWitnessCommitment(MAINNET_BTC_PARAMS, co.rsk.bitcoinj.core.Sha256Hash.ZERO_HASH);
+            blockTxs.add(ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, anyCoinbase));
+            blockTxs.addAll(Arrays.asList(txs));
+            Sha256Hash witnessRoot = new Block(MAINNET_PARAMS, Block.BLOCK_VERSION_BIP66, Sha256Hash.ZERO_HASH, null, 0L, 0L, 0L, blockTxs).getWitnessRoot();
+
+            co.rsk.bitcoinj.core.Sha256Hash witnessCommitment = co.rsk.bitcoinj.core.Sha256Hash.twiceOf(
+                witnessRoot.getReversedBytes(),
+                WITNESS_RESERVED_VALUE.getBytes()
+            );
+            BtcTransaction coinbase = createCoinbaseTransactionWithWitnessCommitment(MAINNET_BTC_PARAMS, witnessCommitment);
+            blockTxs.set(0, ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, coinbase));
+            return new Block(MAINNET_PARAMS, Block.BLOCK_VERSION_BIP66, Sha256Hash.ZERO_HASH, null, 0L, 0L, 0L, blockTxs);
+        }
+
+        private void assertSegwitProofIsStored(Transaction tx, Block block) throws IOException {
+            Proof proof = getStoredProof(tx);
+            assertEquals(block.getHash(), proof.getBlockHash());
+            assertPMTIsTheExpectedOne(proof.getPartialMerkleTree(), tx.getWTxId(), block.getWitnessRoot());
+            assertPMTIsTheExpectedOne(proof.getNonWitnessPartialMerkleTree(), tx.getTxId(), block.getMerkleRoot());
+        }
+
+        private void assertNonSegwitProofIsStored(Transaction tx, Block block) throws IOException {
+            Proof proof = getStoredProof(tx);
+            assertEquals(block.getHash(), proof.getBlockHash());
+            assertPMTIsTheExpectedOne(proof.getPartialMerkleTree(), tx.getTxId(), block.getMerkleRoot());
+            assertPMTIsTheExpectedOne(proof.getNonWitnessPartialMerkleTree(), tx.getTxId(), block.getMerkleRoot());
+        }
+
+        private Proof getStoredProof(Transaction tx) throws IOException {
+            List<Proof> proofs = btcToRskClientFileStorage.read(MAINNET_PARAMS).getData().getTransactionProofs().get(tx.getWTxId());
+            assertEquals(1, proofs.size());
+
+            return proofs.get(0);
+        }
+
+        private void assertPMTIsTheExpectedOne(PartialMerkleTree partialMerkleTree, Sha256Hash expectedHash, Sha256Hash expectedMerkleRoot) {
+            List<Sha256Hash> hashesInPartialMerkleTree = new ArrayList<>();
+            Sha256Hash merkleRoot = partialMerkleTree.getTxnHashAndMerkleRoot(hashesInPartialMerkleTree);
+
+            assertEquals(Collections.singletonList(expectedHash), hashesInPartialMerkleTree);
+            assertEquals(expectedMerkleRoot, merkleRoot);
+        }
+    }
+
+    @Nested
+    @TestInstance(TestInstance.Lifecycle.PER_METHOD)
     class UpdateBridgeTests {
-        private static final NetworkParameters MAINNET_PARAMS = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING);
         private static final Context MAINNET_CONTEXT = new Context(MAINNET_PARAMS);
         private static final int CHAIN_HEIGHT = 4;
         private static final int DEFAULT_BLOCK_WITH_TX_INDEX = 1;
@@ -1623,16 +1811,20 @@ class BtcToRskClientTest {
         private void setUpTx(BtcToRskClient client, BtcTransaction btcTx, int blockHeight) {
             var tx = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, btcTx);
 
-            setUpTxConfidence(tx);
+            setUpTxWithEnoughConfirmations(tx);
             listenTx(client, tx);
             Block blockWithTx = addTxToBlock(tx, blockHeight);
             client.onBlock(blockWithTx);
         }
 
-        private void setUpTxConfidence(Transaction tx) {
+        private void setUpTxWithConfirmations(Transaction tx, int depth) {
             org.bitcoinj.core.TransactionConfidence confidence = tx.getConfidence();
             confidence.setConfidenceType(org.bitcoinj.core.TransactionConfidence.ConfidenceType.BUILDING);
-            confidence.setDepthInBlocks(BRIDGE_MAINNET_CONSTANTS.getBtc2RskMinimumAcceptableConfirmations());
+            confidence.setDepthInBlocks(depth);
+        }
+
+        private void setUpTxWithEnoughConfirmations(Transaction tx) {
+            setUpTxWithConfirmations(tx, BRIDGE_MAINNET_CONSTANTS.getBtc2RskMinimumAcceptableConfirmations());
         }
 
         private void listenTx(BtcToRskClient client, Transaction tx) {
@@ -1721,6 +1913,23 @@ class BtcToRskClientTest {
         @TestInstance(TestInstance.Lifecycle.PER_METHOD)
         class UpdateBridgeBtcTransactions {
 
+            private final int FEDERATION_MEMBERS_SIZE = 20;
+            private final Federation activeFederation = TestUtils.createP2shP2wshErpFederation(
+                MAINNET_BTC_PARAMS,
+                FEDERATION_MEMBERS_SIZE,
+                "active"
+            );
+            private final Federation proposedFederation = TestUtils.createP2shP2wshErpFederation(
+                MAINNET_BTC_PARAMS,
+                FEDERATION_MEMBERS_SIZE,
+                "proposed"
+            );
+            private final Federation retiringFederation = TestUtils.createP2shP2wshErpFederation(
+                MAINNET_BTC_PARAMS,
+                FEDERATION_MEMBERS_SIZE,
+                "retiring"
+            );
+
             /*
             the tests will be set in this order:
             * legacy pay-to-pub-key: p2pkh
@@ -1735,13 +1944,9 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_legacyPeginFromP2pkh_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1749,19 +1954,15 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_legacyPeginFromP2pkh_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1775,13 +1976,9 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_legacyPeginFromP2wpkh_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wpkh(MAINNET_BTC_PARAMS);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1795,13 +1992,9 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_legacyPeginFromP2shP2wpkh_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1809,19 +2002,15 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_legacyPeginFromP2shP2wpkh_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1835,13 +2024,9 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_legacyPeginFromP2shMultiSig_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shMultiSig(MAINNET_BTC_PARAMS);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1849,19 +2034,15 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_legacyPeginFromP2shMultiSig_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shMultiSig(MAINNET_BTC_PARAMS);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1875,13 +2056,9 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_legacyPeginFromP2shP2wshMultiSig_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wshMultiSig(MAINNET_BTC_PARAMS);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1889,19 +2066,15 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_legacyPeginFromP2shP2wshMultiSig_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wshMultiSig(MAINNET_BTC_PARAMS);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1915,13 +2088,9 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_legacyPeginFromP2wshMultiSig_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wshMultiSig(MAINNET_BTC_PARAMS);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1936,14 +2105,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2pkh_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutput(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1951,20 +2116,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2pkh_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1972,20 +2133,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2pkh_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutput(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -1999,14 +2156,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2pkh_invalidPayload_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputInvalidPayload(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2014,20 +2167,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shP2wpkh_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutput(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2035,20 +2184,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shP2wpkh_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2056,20 +2201,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shP2wpkh_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutput(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2083,14 +2224,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shP2wpkh_amountBelowMinimum_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputWithRefundAddress(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2104,14 +2241,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shP2wpkh_invalidPayload_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputInvalidPayload(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2119,20 +2252,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shP2wpkh_invalidPayload_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputInvalidPayloadWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2140,20 +2269,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2wpkh_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutput(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2161,20 +2286,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2wpkh_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2182,20 +2303,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2wpkh_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutput(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2209,14 +2326,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2wpkh_amountBelowMinimum_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputWithRefundAddress(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2230,14 +2343,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2wpkh_invalidPayload_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputInvalidPayload(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2251,14 +2360,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2wpkh_invalidPayload_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputInvalidPayloadWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2272,14 +2377,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shMultiSig_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutput(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2287,20 +2388,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shMultiSig_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2308,20 +2405,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shMultiSig_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutput(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2335,14 +2428,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shMultiSig_amountBelowMinimum_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputWithRefundAddress(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2356,14 +2445,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shMultiSig_invalidPayload_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputInvalidPayload(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2371,20 +2456,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shMultiSig_invalidPayload_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputInvalidPayloadWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2392,20 +2473,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shP2wshMultiSig_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutput(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2413,20 +2490,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shP2wshMultiSig_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2434,20 +2507,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shP2wshMultiSig_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutput(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2461,14 +2530,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shP2wshMultiSig_amountBelowMinimum_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputWithRefundAddress(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2482,14 +2547,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shP2wshMultiSig_invalidPayload_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputInvalidPayload(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2497,20 +2558,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2shP2wshMultiSig_invalidPayload_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputInvalidPayloadWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2518,20 +2575,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2wshMultiSig_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutput(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2539,20 +2592,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2wshMultiSig_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2560,20 +2609,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2wshMultiSig_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutput(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2587,14 +2632,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2wshMultiSig_amountBelowMinimum_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputWithRefundAddress(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2608,14 +2649,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2wshMultiSig_invalidPayload_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputInvalidPayload(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2629,14 +2666,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginV1FromP2wshMultiSig_invalidPayload_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputInvalidPayloadWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2651,14 +2684,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2pkh_unknownProtocolVersion_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersion(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2666,20 +2695,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2pkh_unknownProtocolVersion_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersionWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2687,20 +2712,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2pkh_unknownProtocolVersion_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersion(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2714,14 +2735,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2pkh_unknownProtocolVersion_amountBelowMinimum_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersionWithRefundAddress(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2735,14 +2752,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2wpkh_unknownProtocolVersion_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersion(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2756,14 +2769,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2wpkh_unknownProtocolVersion_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersionWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2777,14 +2786,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2wpkh_unknownProtocolVersion_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersion(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2798,14 +2803,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2wpkh_unknownProtocolVersion_amountBelowMinimum_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersionWithRefundAddress(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2819,14 +2820,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2shP2wpkh_unknownProtocolVersion_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersion(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2834,20 +2831,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2shP2wpkh_unknownProtocolVersion_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersionWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2855,20 +2848,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2shP2wpkh_unknownProtocolVersion_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersion(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2882,14 +2871,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2shP2wpkh_unknownProtocolVersion_amountBelowMinimum_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersionWithRefundAddress(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2903,14 +2888,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2shMultiSig_unknownProtocolVersion_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersion(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2918,20 +2899,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2shMultiSig_unknownProtocolVersion_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersionWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2939,20 +2916,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2shMultiSig_unknownProtocolVersion_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersion(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2966,14 +2939,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2shMultiSig_unknownProtocolVersion_amountBelowMinimum_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersionWithRefundAddress(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -2987,14 +2956,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2shP2wshMultiSig_unknownProtocolVersion_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersion(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -3002,20 +2967,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2shP2wshMultiSig_unknownProtocolVersion_withRefundAddress_shouldBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersionWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -3023,20 +2984,16 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2shP2wshMultiSig_unknownProtocolVersion_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersion(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -3050,14 +3007,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2shP2wshMultiSig_unknownProtocolVersion_amountBelowMinimum_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2shP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersionWithRefundAddress(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -3071,14 +3024,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2wshMultiSig_unknownProtocolVersion_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersion(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -3092,14 +3041,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2wshMultiSig_unknownProtocolVersion_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersionWithRefundAddress(peginBtcTx);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -3113,14 +3058,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2wshMultiSig_unknownProtocolVersion_amountBelowMinimum_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersion(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -3134,14 +3075,10 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_peginWithInstructionsFromP2wshMultiSig_unknownProtocolVersion_amountBelowMinimum_withRefundAddress_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2wshMultiSig(MAINNET_BTC_PARAMS);
                 addOpReturnOutputUnknownProtocolVersionWithRefundAddress(peginBtcTx);
-                addOutputToFedBelowMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedBelowMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -3155,11 +3092,7 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_pegoutTx_withoutChangeToFed_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 co.rsk.bitcoinj.core.Address userAddress = BitcoinTestUtils.createP2PKHAddress(
                     MAINNET_BTC_PARAMS,
                     "userAddress"
@@ -3167,7 +3100,7 @@ class BtcToRskClientTest {
                 List<co.rsk.bitcoinj.core.Coin> outpointValues = Collections.singletonList(co.rsk.bitcoinj.core.Coin.COIN);
                 BtcTransaction pegoutBtcTx = createPegout(
                     MAINNET_BTC_PARAMS,
-                    federation,
+                    activeFederation,
                     outpointValues,
                     Collections.singletonList(userAddress)
                 );
@@ -3182,49 +3115,159 @@ class BtcToRskClientTest {
             }
 
             @Test
-            void updateBridgeBtcTransactions_pegoutTx_withChangeToFed_shouldBeInformed() throws Exception {
+            void updateBridgeBtcTransactions_pegoutTx_withChangeToFed_shouldBeRegisteredAsPegout() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
-                var userAddress = BitcoinTestUtils.createP2PKHAddress(
-                    MAINNET_BTC_PARAMS,
-                    "userAddress"
-                );
-                var outpointValues = Collections.singletonList(co.rsk.bitcoinj.core.Coin.COIN);
-                BtcTransaction pegoutBtcTx = createPegout(
-                    MAINNET_BTC_PARAMS,
-                    federation,
-                    outpointValues,
-                    Collections.singletonList(userAddress)
-                );
-
+                setUpActiveFedClient(activeFederation);
                 var oneSatoshi = co.rsk.bitcoinj.core.Coin.valueOf(1L);
-                var amountToSend = BRIDGE_MAINNET_CONSTANTS.getMinimumPegoutTxValue().subtract(oneSatoshi);
-                addOutputToFed(pegoutBtcTx, federation.getAddress(), amountToSend);
-
+                var changeValue = BRIDGE_MAINNET_CONSTANTS.getMinimumPegoutTxValue().subtract(oneSatoshi);
+                BtcTransaction pegoutBtcTx = createPegoutWithChangeToFed(activeFederation, changeValue);
                 setUpTx(activeFedClient, pegoutBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
                 // act
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(pegoutBtcTx);
+                assertRegisterPegoutTxSentToBridgeByActiveFedClient(pegoutBtcTx);
             }
 
             @Test
-            void updateBridgeBtcTransactions_migrationTx_shouldBeInformed() throws Exception {
+            void updateBridgeBtcTransactions_pegoutTx_withChangeAboveMinimumPeginValue_shouldBeRegisteredAsPegout() throws Exception {
                 // arrange
-                Federation retiringFederation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    9
-                );
-                Federation activeFederation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
+                setUpActiveFedClient(activeFederation);
+                BtcTransaction pegoutBtcTx = createPegoutWithChangeToFed(activeFederation, MINIMUM_PEGIN_TX_VALUE);
+                setUpTx(activeFedClient, pegoutBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+
+                // act
+                activeFedClient.updateBridgeBtcTransactions();
+
+                // assert
+                assertRegisterPegoutTxSentToBridgeByActiveFedClient(pegoutBtcTx);
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_pegoutTx_withProposedFed_shouldBeRegisteredAsPegout() throws Exception {
+                // arrange
+                setUpActiveFedClient(activeFederation);
+                setUpProposedFed(proposedFederation);
+                BtcTransaction pegoutBtcTx = createPegoutWithChangeToFed(activeFederation, MINIMUM_PEGIN_TX_VALUE);
+                setUpTx(activeFedClient, pegoutBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+
+                // act
+                activeFedClient.updateBridgeBtcTransactions();
+
+                // assert
+                assertRegisterPegoutTxSentToBridgeByActiveFedClient(pegoutBtcTx);
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_segwitPegoutTx_shouldBeRegisteredWithPMTForTxId() throws Exception {
+                // arrange
+                setUpActiveFedClient(activeFederation);
+                BtcTransaction pegoutBtcTx = createPegoutWithChangeToFed(activeFederation, MINIMUM_PEGIN_TX_VALUE);
+                setUpTx(activeFedClient, pegoutBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+                var pegoutTx = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, pegoutBtcTx);
+
+                // act
+                activeFedClient.updateBridgeBtcTransactions();
+
+                // assert
+                // the Bridge looks the pegout up by its txid, so the PMT must be built over txids, not wtxids
+                assertTrue(pegoutTx.hasWitnesses());
+                assertNotEquals(pegoutTx.getTxId(), pegoutTx.getWTxId());
+
+                assertRegisterPegoutTxSentToBridgeByActiveFedClient(pegoutBtcTx);
+                List<Sha256Hash> hashesInPmt = new ArrayList<>();
+                getPMTForTxId(btcToRskActiveFedClientFileStorage, pegoutTx).getTxnHashAndMerkleRoot(hashesInPmt);
+                assertEquals(Collections.singletonList(pegoutTx.getTxId()), hashesInPmt);
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_segwitPeginTx_shouldBeRegisteredWithPMTForWTxId() throws Exception {
+                // arrange
+                setUpActiveFedClient(activeFederation);
+                var peginBtcTx = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
+                setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+                var peginTx = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, peginBtcTx);
+                assertTrue(peginTx.hasWitnesses());
+                assertNotEquals(peginTx.getTxId(), peginTx.getWTxId());
+
+                // act
+                activeFedClient.updateBridgeBtcTransactions();
+
+                // assert
+                // a segwit peg-in is validated against the witness merkle root, so the PMT must be built over wtxids
+                ArgumentCaptor<PartialMerkleTree> pmtCaptor = ArgumentCaptor.forClass(PartialMerkleTree.class);
+                verify(federatorSupport).sendRegisterBtcTransaction(eq(peginTx), eq(DEFAULT_BLOCK_WITH_TX_INDEX), pmtCaptor.capture());
+                List<Sha256Hash> hashesInPmt = new ArrayList<>();
+                pmtCaptor.getValue().getTxnHashAndMerkleRoot(hashesInPmt);
+                assertEquals(Collections.singletonList(peginTx.getWTxId()), hashesInPmt);
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_pegoutTx_alreadyProcessed_shouldNotBeRegistered() throws Exception {
+                // arrange
+                setUpActiveFedClient(activeFederation);
+                BtcTransaction pegoutBtcTx = createPegoutWithChangeToFed(activeFederation, MINIMUM_PEGIN_TX_VALUE);
+                setUpTx(activeFedClient, pegoutBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+
+                var pegoutTxId = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, pegoutBtcTx).getTxId();
+                when(federatorSupport.isBtcTxHashAlreadyProcessed(pegoutTxId)).thenReturn(true);
+                // the tx was just processed, so it is not yet removed from the proofs file
+                long txProcessedHeight = 1L;
+                when(federatorSupport.getBtcTxHashProcessedHeight(pegoutTxId)).thenReturn(txProcessedHeight);
+                when(federatorSupport.getRskBestChainHeight()).thenReturn(txProcessedHeight);
+
+                // act
+                activeFedClient.updateBridgeBtcTransactions();
+
+                // assert
+                assertTxNotSentToBridge(pegoutBtcTx);
+                assertWTxIdIsInActiveFedClientProofsFile(pegoutBtcTx);
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_pegoutTx_whenSendRegisterPegoutTransactionThrows_shouldKeepTxInProofsFile() throws Exception {
+                // arrange
+                setUpActiveFedClient(activeFederation);
+                BtcTransaction pegoutBtcTx = createPegoutWithChangeToFed(activeFederation, MINIMUM_PEGIN_TX_VALUE);
+                setUpTx(activeFedClient, pegoutBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+                doThrow(new RuntimeException("simulated failure sending the rsk tx"))
+                    .when(federatorSupport).sendRegisterPegoutTransaction(any(Transaction.class), anyInt(), any(PartialMerkleTree.class));
+
+                // act
+                activeFedClient.updateBridgeBtcTransactions();
+
+                // assert
+                assertWTxIdIsInActiveFedClientProofsFile(pegoutBtcTx);
+                assertWTxIdIsInActiveFedClientTxsToBeSentMap(pegoutBtcTx);
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_pegoutTxs_aboveMaximumPerTurn_shouldRegisterOnlyMaximum() throws Exception {
+                // arrange
+                setUpActiveFedClient(activeFederation);
+                int pegoutsCount = BtcToRskClient.MAXIMUM_REGISTER_BTC_LOCK_TXS_PER_TURN + 1;
+                for (int i = 0; i < pegoutsCount; i++) {
+                    // a different change value per pegout gives each one a different txid
+                    var changeValue = MINIMUM_PEGIN_TX_VALUE.add(co.rsk.bitcoinj.core.Coin.valueOf(i));
+                    BtcTransaction pegoutBtcTx = createPegoutWithChangeToFed(activeFederation, changeValue);
+                    setUpTx(activeFedClient, pegoutBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+                }
+
+                // act
+                activeFedClient.updateBridgeBtcTransactions();
+
+                // assert
+                verify(federatorSupport, times(BtcToRskClient.MAXIMUM_REGISTER_BTC_LOCK_TXS_PER_TURN))
+                    .sendRegisterPegoutTransaction(any(Transaction.class), anyInt(), any(PartialMerkleTree.class));
+                verify(federatorSupport, never())
+                    .sendRegisterBtcTransaction(any(Transaction.class), anyInt(), any(PartialMerkleTree.class));
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_migrationTx_shouldBeRegisteredAsPegout() throws Exception {
+                // arrange
                 setUpRetiringFedClient(retiringFederation);
                 setUpActiveFedClient(activeFederation);
                 var migrationBtcTx = createMigrationTx(MAINNET_BTC_PARAMS, retiringFederation, activeFederation);
@@ -3234,20 +3277,12 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(migrationBtcTx);
+                assertRegisterPegoutTxSentToBridgeByActiveFedClient(migrationBtcTx);
             }
 
             @Test
-            void updateBridgeBtcTransactions_migrationTxBelowMinimumPeginValue_shouldBeInformed() throws Exception {
+            void updateBridgeBtcTransactions_migrationTxBelowMinimumPeginValue_shouldBeRegisteredAsPegout() throws Exception {
                 // arrange
-                Federation retiringFederation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    9
-                );
-                Federation activeFederation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
                 setUpRetiringFedClient(retiringFederation);
                 setUpActiveFedClient(activeFederation);
                 var migrationBtcTx = createMigrationTxBelowMinimumPeginValue(MAINNET_BTC_PARAMS, retiringFederation, activeFederation);
@@ -3257,20 +3292,12 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(migrationBtcTx);
+                assertRegisterPegoutTxSentToBridgeByActiveFedClient(migrationBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_migrationTx_clientForRetiringFed_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation retiringFederation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    9
-                );
-                Federation activeFederation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
                 setUpRetiringFedClient(retiringFederation);
                 setUpActiveFedClient(activeFederation);
 
@@ -3286,17 +3313,246 @@ class BtcToRskClientTest {
             }
 
             @Test
-            void updateBridgeBtcTransactions_svpFundTx_shouldBeInformed() throws Exception {
+            void updateBridgeBtcTransactions_pegoutTxSeenBeforeFedChange_memberOfBothFeds_shouldBeRegisteredByRetiringFedClient() throws Exception {
                 // arrange
-                Federation activeFederation = TestUtils.createP2shP2wshErpFederation(
+                // A pegout from the active fed is mined, but it does not reach the minimum confirmations to be registered
+                // before a new fed is activated. After the change, the old active fed is the retiring one.
+
+                // 1. Set up the clients before the change: the fed that will retire is the active one, and there is no retiring fed
+                int fedMembers = 19;
+                Federation retiringFederation = TestUtils.createP2shP2wshErpFederation(
                     MAINNET_BTC_PARAMS,
-                    9
+                    fedMembers,
+                    "retiring"
                 );
+                setUpActiveFedClient(retiringFederation);
+                retiringFedClient = buildClient(btcToRskRetiringFedClientFileStorage, null);
+                // 2. Create a pegout from the fed that will retire, with change to itself
+                BtcTransaction pegoutBtcTx = createPegoutWithChangeToFed(retiringFederation, MINIMUM_PEGIN_TX_VALUE);
+
+                // 3. Listen to the pegout and the block that contains it, without enough confirmations to be registered
+                var pegoutTx = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, pegoutBtcTx);
+                int notEnoughConfirmations = BRIDGE_MAINNET_CONSTANTS.getBtc2RskMinimumAcceptableConfirmations() - 1;
+                setUpTxWithConfirmations(pegoutTx, notEnoughConfirmations);
+                listenTx(activeFedClient, pegoutTx);
+                Block blockWithTx = addTxToBlock(pegoutTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+                activeFedClient.onBlock(blockWithTx);
+
+                // active fed client should have the pegout in its proofs file and its in-memory fileData
+                assertWTxIdIsInActiveFedClientProofsFile(pegoutBtcTx);
+                assertWTxIdIsInActiveFedClientTxsToBeSentMap(pegoutBtcTx);
+
+                // 4. Create a new fed that keeps all the members of the fed that will retire, plus a new one
+                List<BtcECKey> newFedKeys = new ArrayList<>(retiringFederation.getBtcPublicKeys());
+                BtcECKey newMemberKey = TestUtils.getBtcEcKeyFromSeed("newMember");
+                newFedKeys.add(newMemberKey);
+                Federation newFed = TestUtils.createP2shP2wshErpFederation(MAINNET_BTC_PARAMS, newFedKeys);
+
+                // 5. Set up the node as a member of both feds
+                FederationMember memberOfBothFeds = retiringFederation.getMembers().get(0);
+                when(federatorSupport.getFederationMember()).thenReturn(memberOfBothFeds);
+
+                // act
+                // The new fed is activated, so the old active fed becomes the retiring one
+                setUpRetiringFed(retiringFederation);
+                setUpActiveFed(newFed);
+                triggerClientsChange(newFed, retiringFederation);
+
+                // assert
+                // the pegout should be in the retiring fed client proofs file
+                assertWTxIdIsInRetiringFedClientProofsFile(pegoutBtcTx);
+                // recreate the pegout reaches the minimum confirmations to be registered
+                setUpTxWithEnoughConfirmations(pegoutTx);
+                // calling to update bridge txs from retiring fed client should send it to the bridge
+                retiringFedClient.updateBridgeBtcTransactions();
+                assertRegisterPegoutTxSentToBridgeByRetiringFedClient(pegoutBtcTx);
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_pegoutTxSeenBeforeFedChange_memberOnlyOfOldFed_shouldBeRegisteredByRetiringFedClient() throws Exception {
+                // arrange
+                // A pegout from the active fed is mined, but it does not reach the minimum confirmations to be registered
+                // before a new fed is activated. After the change, the old active fed is the retiring one.
+
+                // 1. Set up the clients before the change: the fed that will retire is the active one, and there is no retiring fed
+                setUpActiveFedClient(retiringFederation);
+                retiringFedClient = buildClient(btcToRskRetiringFedClientFileStorage, null);
+                // 2. Create a pegout from the fed that will retire, with change to itself
+                BtcTransaction pegoutBtcTx = createPegoutWithChangeToFed(retiringFederation, MINIMUM_PEGIN_TX_VALUE);
+
+                // 3. Listen to the pegout and the block that contains it, without enough confirmations to be registered
+                var pegoutTx = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, pegoutBtcTx);
+                int notEnoughConfirmations = BRIDGE_MAINNET_CONSTANTS.getBtc2RskMinimumAcceptableConfirmations() - 1;
+                setUpTxWithConfirmations(pegoutTx, notEnoughConfirmations);
+                listenTx(activeFedClient, pegoutTx);
+                Block blockWithTx = addTxToBlock(pegoutTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+                activeFedClient.onBlock(blockWithTx);
+
+                // active fed client should have the pegout in its proofs file and its in-memory fileData
+                assertWTxIdIsInActiveFedClientProofsFile(pegoutBtcTx);
+                assertWTxIdIsInActiveFedClientTxsToBeSentMap(pegoutBtcTx);
+
+                // 4. Create a new fed with all the members of the fed that will retire except the first one
+                List<BtcECKey> newFedKeys = new ArrayList<>(retiringFederation.getBtcPublicKeys().subList(1, FEDERATION_MEMBERS_SIZE));
+                Federation newFed = TestUtils.createP2shP2wshErpFederation(MAINNET_BTC_PARAMS, newFedKeys);
+
+                // 5. Set up the node as the member that is only in the fed that will retire
+                Optional<FederationMember> memberOfOldFedOnly = retiringFederation.getMemberByBtcPublicKey(retiringFederation.getBtcPublicKeys().get(0));
+                assertTrue(memberOfOldFedOnly.isPresent());
+                when(federatorSupport.getFederationMember()).thenReturn(memberOfOldFedOnly.get());
+
+                // act
+                // The new fed is activated, so the old active fed becomes the retiring one
+                setUpRetiringFed(retiringFederation);
+                setUpActiveFed(newFed);
+                triggerClientsChange(newFed, retiringFederation);
+
+                // assert
+                // the pegout should be in the retiring fed client proofs file
+                assertWTxIdIsInRetiringFedClientProofsFile(pegoutBtcTx);
+
+                // recreate it reaches the minimum confirmations to be registered
+                setUpTxWithEnoughConfirmations(pegoutTx);
+                // calling to update bridge txs from retiring fed client should send it to the bridge
+                retiringFedClient.updateBridgeBtcTransactions();
+                assertRegisterPegoutTxSentToBridgeByRetiringFedClient(pegoutBtcTx);
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_pegoutTxSeenBeforeFedChange_minedAfterFedChange_shouldBeRegisteredByRetiringFedClient() throws Exception {
+                // arrange
+                // A pegout from the active fed is seen before a new fed is activated, but it is mined after the change.
+                // So it is copied to the retiring fed client without proofs, and both clients receive the block that contains it.
+
+                // 1. Set up the clients before the change: the fed that will retire is the active one, and there is no retiring fed
+                setUpActiveFedClient(retiringFederation);
+                retiringFedClient = buildClient(btcToRskRetiringFedClientFileStorage, null);
+                // 2. Create a pegout from the fed that will retire, with change to itself
+                BtcTransaction pegoutBtcTx = createPegoutWithChangeToFed(retiringFederation, MINIMUM_PEGIN_TX_VALUE);
+
+                // 3. Listen to the pegout, that is not mined yet
+                var pegoutTx = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, pegoutBtcTx);
+                listenTx(activeFedClient, pegoutTx);
+
+                // active fed client should have the pegout in its proofs file and its in-memory fileData
+                assertWTxIdIsInActiveFedClientProofsFile(pegoutBtcTx);
+                assertWTxIdIsInActiveFedClientTxsToBeSentMap(pegoutBtcTx);
+
+                // 4. Set up the node as a member of just the fed that will retire
+                FederationMember memberOnlyOfOldFed = retiringFederation.getMembers().get(0);
+                when(federatorSupport.getFederationMember()).thenReturn(memberOnlyOfOldFed);
+
+                // act
+                // The new fed is activated, so the old active fed becomes the retiring one
+                setUpRetiringFed(retiringFederation);
+                setUpActiveFed(activeFederation);
+                triggerClientsChange(activeFederation, retiringFederation);
+
+                // The pegout is mined after the change.
+                // Both clients receive the block, the active fed client first, since it is the first block listener in FedNodeRunner
+                Block blockWithTx = addTxToBlock(pegoutTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+                activeFedClient.onBlock(blockWithTx);
+                retiringFedClient.onBlock(blockWithTx);
+
+                // assert
+                // the proof of the block should be persisted in the retiring fed client proofs file
+                assertTxProofForBlockIsInRetiringFedClientProofsFile(pegoutBtcTx, blockWithTx);
+                // the pegout reaches the minimum confirmations to be registered
+                setUpTxWithEnoughConfirmations(pegoutTx);
+                // calling to update bridge txs from retiring fed client should send it to the bridge
+                retiringFedClient.updateBridgeBtcTransactions();
+                assertRegisterPegoutTxSentToBridgeByRetiringFedClient(pegoutBtcTx);
+            }
+
+            @Test
+            void copyTransactionsToSendToRsk_withoutPendingTxs_shouldNotWriteRetiringFedClientFile() throws Exception {
+                // arrange
+                // A new fed is activated when the active fed client has no pending txs nor coinbase information to copy
+
+                // 1. Set up the clients before the change: the fed that will retire is the active one, and there is no retiring fed
+                setUpActiveFedClient(retiringFederation);
+                retiringFedClient = buildClient(btcToRskRetiringFedClientFileStorage, null);
+                // 2. Set up the node as a member of just the fed that will retire
+                FederationMember memberOnlyOfOldFed = retiringFederation.getMembers().get(0);
+                when(federatorSupport.getFederationMember()).thenReturn(memberOnlyOfOldFed);
+
+                // active fed client should not have pending txs, and the retiring fed client file should not exist yet
+                assertProofsFileIsEmpty(MAINNET_PARAMS, btcToRskActiveFedClientFileStorage);
+                File retiringFedClientFile = new File(btcToRskRetiringFedClientFileStorage.getInfo().getFilePath());
+                assertFalse(retiringFedClientFile.exists());
+
+                // act
+                // The new fed is activated, so the old active fed becomes the retiring one
+                setUpRetiringFed(retiringFederation);
+                setUpActiveFed(activeFederation);
+                triggerClientsChange(activeFederation, retiringFederation);
+
+                // assert
+                // there is nothing to copy, so the retiring fed client file should not be written
+                assertFalse(retiringFedClientFile.exists());
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_svpFundTx_withProposedFed_shouldBeRegisteredAsBtcTx() throws Exception {
+                // arrange
+                setUpProposedFed(proposedFederation);
+                setUpActiveFedClient(activeFederation);
+
+                var svpFundBtcTx = createSVPFundTx(BRIDGE_MAINNET_CONSTANTS, activeFederation, proposedFederation);
+                setUpTx(activeFedClient, svpFundBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+
+                // act
+                activeFedClient.updateBridgeBtcTransactions();
+
+                // assert
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(svpFundBtcTx);
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_svpFundTx_withChangeBelowMinimumPeginValue_shouldBeRegisteredAsBtcTx() throws Exception {
+                // arrange
+                setUpProposedFed(proposedFederation);
+                setUpActiveFedClient(activeFederation);
+
+                var svpFundBtcTx = createSVPFundTx(BRIDGE_MAINNET_CONSTANTS, activeFederation, proposedFederation);
+                // with change below the minimum pegin value the tx is not a valid pegin,
+                // so only the svp fund check can send it through registerBtcTransaction
+                int changeOutputIndex = 2;
+                svpFundBtcTx.getOutput(changeOutputIndex).setValue(MINIMUM_PEGIN_TX_VALUE.minus(co.rsk.bitcoinj.core.Coin.SATOSHI));
+                setUpTx(activeFedClient, svpFundBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+
+                // act
+                activeFedClient.updateBridgeBtcTransactions();
+
+                // assert
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(svpFundBtcTx);
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_svpFundTx_withoutProposedFed_shouldBeRegisteredAsPegout() throws Exception {
+                // arrange
+                // the svp is over, so there is no proposed federation anymore
+                setUpActiveFedClient(activeFederation);
+
+                var svpFundBtcTx = createSVPFundTx(BRIDGE_MAINNET_CONSTANTS, activeFederation, proposedFederation);
+                setUpTx(activeFedClient, svpFundBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
+
+                // act
+                activeFedClient.updateBridgeBtcTransactions();
+
+                // assert
+                assertRegisterPegoutTxSentToBridgeByActiveFedClient(svpFundBtcTx);
+            }
+
+            @Test
+            void updateBridgeBtcTransactions_svpFundTx_toAnotherProposedFed_shouldBeRegisteredAsPegout() throws Exception {
+                // arrange
                 Federation notActiveFederation = TestUtils.createP2shP2wshErpFederation(
                     MAINNET_BTC_PARAMS,
-                    20
+                    FEDERATION_MEMBERS_SIZE,
+                    "notActive"
                 );
-                setUpProposedFed(notActiveFederation);
+                setUpProposedFed(proposedFederation);
                 setUpActiveFedClient(activeFederation);
 
                 var svpFundBtcTx = createSVPFundTx(BRIDGE_MAINNET_CONSTANTS, activeFederation, notActiveFederation);
@@ -3306,43 +3562,32 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(svpFundBtcTx);
+                assertRegisterPegoutTxSentToBridgeByActiveFedClient(svpFundBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_svpSpendTx_shouldBeInformed() throws Exception {
                 // arrange
-                Federation activeFederation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    9
-                );
-                Federation notActiveFederation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpProposedFed(notActiveFederation);
+                setUpProposedFed(proposedFederation);
                 setUpActiveFedClient(activeFederation);
 
-                var svpSpendBtcTx = createSVPSpendTx(BRIDGE_MAINNET_CONSTANTS, activeFederation, notActiveFederation);
+                var svpSpendBtcTx = createSVPSpendTx(BRIDGE_MAINNET_CONSTANTS, activeFederation, proposedFederation);
                 setUpTx(activeFedClient, svpSpendBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
                 // act
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(svpSpendBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(svpSpendBtcTx);
             }
 
             @Test
             void updateBridgeBtcTransactions_svpSpendTx_clientForRetiringFed_shouldNotBeInformed() throws Exception {
                 // arrange
-                Federation activeFederation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    9
-                );
                 Federation notActiveFederation = TestUtils.createP2shP2wshErpFederation(
                     MAINNET_BTC_PARAMS,
-                    20
+                    FEDERATION_MEMBERS_SIZE,
+                    "notActive"
                 );
                 setUpActiveFedClient(activeFederation);
                 setUpRetiringFedClient(notActiveFederation);
@@ -3368,14 +3613,6 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_clientForBothFeds_sharedStorage_shouldNotSendTx() throws Exception {
                 // arrange
-                Federation retiringFed = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    9
-                );
-                Federation activeFed = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
                 // 1. Set up clients with shared storage
                 String fileCustomizer = "shared";
                 FileStorageInfo fileStorageInfo = new BtcToRskClientFileStorageInfo(directoryStorageInfo, fileCustomizer);
@@ -3385,13 +3622,13 @@ class BtcToRskClientTest {
 
                 // 2. Create a tx that both clients will know about
                 var btcTx1 = createTxFromP2pkh(MAINNET_BTC_PARAMS);
-                addOutputToFedWithMinimumPeginValue(btcTx1, activeFed.getAddress());
-                addOutputToFedWithMinimumPeginValue(btcTx1, retiringFed.getAddress());
+                addOutputToFedWithMinimumPeginValue(btcTx1, activeFederation.getAddress());
+                addOutputToFedWithMinimumPeginValue(btcTx1, retiringFederation.getAddress());
                 // 3. Create a tx just for the active federation
                 var btcTx2 = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
-                addOutputToFedWithMinimumPeginValue(btcTx2, activeFed.getAddress());
+                addOutputToFedWithMinimumPeginValue(btcTx2, activeFederation.getAddress());
 
-                setUpForFileStorageTests(retiringFed, activeFed, btcTx1, btcTx2);
+                setUpForFileStorageTests(retiringFederation, activeFederation, btcTx1, btcTx2);
 
                 // act & assert
                 // the new tx is LOST from the file and won't be sent because retiringFedClient overwrote it
@@ -3405,27 +3642,19 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_clientForBothFeds_separateStorage_shouldSendTx() throws Exception {
                 // arrange
-                Federation retiringFed = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    9
-                );
-                Federation activeFed = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
                 // 1. Set up clients with separate storage
                 btcToRskActiveFedClientFileStorage = btcToRskClientFileStorageFactory.forActive();
                 btcToRskRetiringFedClientFileStorage = btcToRskClientFileStorageFactory.forRetiring();
                 // 2. Create a tx that both clients will know about
                 var btcTx1 = createTxFromP2pkh(MAINNET_BTC_PARAMS);
-                addOutputToFedWithMinimumPeginValue(btcTx1, activeFed.getAddress());
-                addOutputToFedWithMinimumPeginValue(btcTx1, retiringFed.getAddress());
+                addOutputToFedWithMinimumPeginValue(btcTx1, activeFederation.getAddress());
+                addOutputToFedWithMinimumPeginValue(btcTx1, retiringFederation.getAddress());
                 // 3. Create a tx just for the active federation
                 var btcTx2 = createTxFromP2shP2wpkh(MAINNET_BTC_PARAMS);
-                addOutputToFedWithMinimumPeginValue(btcTx2, activeFed.getAddress());
+                addOutputToFedWithMinimumPeginValue(btcTx2, activeFederation.getAddress());
 
                 // act
-                setUpForFileStorageTests(retiringFed, activeFed, btcTx1, btcTx2);
+                setUpForFileStorageTests(retiringFederation, activeFederation, btcTx1, btcTx2);
 
                 // assert
                 // the new tx is still in active fed client proofs file and txs to be sent map
@@ -3433,7 +3662,23 @@ class BtcToRskClientTest {
                 assertWTxIdIsInActiveFedClientTxsToBeSentMap(btcTx2);
                 // calling to update bridge txs will send it to the bridge
                 activeFedClient.updateBridgeBtcTransactions();
-                assertTxSentToBridge(btcToRskActiveFedClientFileStorage, btcTx2, 2);
+                assertRegisterBtcTxSentToBridge(btcToRskActiveFedClientFileStorage, btcTx2, 2);
+            }
+
+            private BtcTransaction createPegoutWithChangeToFed(Federation federation, co.rsk.bitcoinj.core.Coin changeValue) {
+                var userAddress = BitcoinTestUtils.createP2PKHAddress(
+                    MAINNET_BTC_PARAMS,
+                    "userAddress"
+                );
+                var outpointValues = Collections.singletonList(co.rsk.bitcoinj.core.Coin.COIN);
+                BtcTransaction pegoutBtcTx = createPegout(
+                    MAINNET_BTC_PARAMS,
+                    federation,
+                    outpointValues,
+                    Collections.singletonList(userAddress)
+                );
+                addOutputToFed(pegoutBtcTx, federation.getAddress(), changeValue);
+                return pegoutBtcTx;
             }
 
             private void setUpForFileStorageTests(Federation retiringFed, Federation activeFed, BtcTransaction btcTx1, BtcTransaction btcTx2) throws Exception {
@@ -3442,7 +3687,7 @@ class BtcToRskClientTest {
 
                 // listen to tx1 and block that contains it
                 var tx1 = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, btcTx1);
-                setUpTxConfidence(tx1);
+                setUpTxWithEnoughConfirmations(tx1);
                 listenTx(activeFedClient, tx1);
                 listenTx(retiringFedClient, tx1);
                 // both clients should listen to the same block containing the tx
@@ -3484,13 +3729,9 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_txAlreadyProcessed_shouldNotBeInformed_rightAfterBtcToRskMinimumAcceptableConfirmationsOnRsk_shouldBeRemovedFromProofsFile() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
                 assertWTxIdIsInActiveFedClientProofsFile(peginBtcTx);
 
@@ -3531,7 +3772,7 @@ class BtcToRskClientTest {
                 var testnet = testnetConstants.getBtcParams();
 
                 co.rsk.bitcoinj.core.Context.propagate(new co.rsk.bitcoinj.core.Context(testnet));
-                var amountOfMembers = 20;
+                var amountOfMembers = FEDERATION_MEMBERS_SIZE;
                 List<BtcECKey> keys = new ArrayList<>();
                 for (int i = 0; i < amountOfMembers; i++) {
                     String seed = "seed" + i;
@@ -3562,7 +3803,7 @@ class BtcToRskClientTest {
                 addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
                 // setup pegin
                 var peginTx = ThinConverter.toOriginalInstance(testnetParamsString, peginBtcTx);
-                setUpTxConfidence(peginTx);
+                setUpTxWithEnoughConfirmations(peginTx);
                 listenTx(activeFedClient, peginTx);
                 addTxToBlock(peginTx, DEFAULT_BLOCK_WITH_TX_INDEX);
                 assertWTxIdIsInProofsFile(testnetParams, btcToRskActiveFedClientFileStorage, peginTx);
@@ -3597,13 +3838,9 @@ class BtcToRskClientTest {
             @Test
             void updateBridgeBtcTransactions_whenOneAppearanceHashNotInBlockStore_shouldBeInformedWithBestChainProof() throws Exception {
                 // arrange
-                Federation federation = TestUtils.createP2shP2wshErpFederation(
-                    MAINNET_BTC_PARAMS,
-                    20
-                );
-                setUpActiveFedClient(federation);
+                setUpActiveFedClient(activeFederation);
                 var peginBtcTx = createTxFromP2pkh(MAINNET_BTC_PARAMS);
-                addOutputToFedWithMinimumPeginValue(peginBtcTx, federation.getAddress());
+                addOutputToFedWithMinimumPeginValue(peginBtcTx, activeFederation.getAddress());
 
                 setUpTx(activeFedClient, peginBtcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
 
@@ -3623,7 +3860,7 @@ class BtcToRskClientTest {
                 activeFedClient.updateBridgeBtcTransactions();
 
                 // assert
-                assertTxSentToBridgeByActiveFedClient(peginBtcTx);
+                assertRegisterBtcTxSentToBridgeByActiveFedClient(peginBtcTx);
             }
         }
 
@@ -3719,6 +3956,45 @@ class BtcToRskClientTest {
                 // after block is informed, coinbase should be sent
                 when(federatorSupport.isBlockHashInformedToBridge(blockHash)).thenReturn(true);
                 activeFedClient.updateBridgeBtcCoinbaseTransactions();
+                assertCoinbaseTxSentToBridge(coinbaseInformation);
+            }
+
+            @Test
+            void updateBridgeBtcCoinbaseTransactions_coinbaseNotInformedBeforeFedChange_disjointFeds_shouldBeSentByRetiringFedClient() throws Exception {
+                // arrange
+                // A segwit pegin to the fed is mined, but its block is not informed to the bridge before a new fed is activated,
+                // and the feds do not share any member.
+
+                // 1. The block with the pegin is not informed to the bridge, so the coinbase is not sent
+                when(federatorSupport.hasBlockCoinbaseInformed(blockHash)).thenReturn(false);
+                when(federatorSupport.isBlockHashInformedToBridge(blockHash)).thenReturn(false);
+                activeFedClient.updateBridgeBtcCoinbaseTransactions();
+                assertCoinbaseTxNotSentToBridge(coinbaseInformation);
+
+                // 2. Set up the retiring fed client, that is not listening to any fed yet
+                retiringFedClient = buildClient(btcToRskRetiringFedClientFileStorage, null);
+
+                // 3. Create a new fed that does not share any member with the current one
+                Federation newFed = TestUtils.createP2shP2wshErpFederation(MAINNET_BTC_PARAMS, 20, "newFed");
+
+                // 4. Set up the node as a member of the fed that will retire
+                FederationMember memberOnlyOfOldFed = federation.getMembers().get(0);
+                when(federatorSupport.getFederationMember()).thenReturn(memberOnlyOfOldFed);
+
+                // act
+                // The new fed is activated, so the old active fed becomes the retiring one
+                setUpRetiringFed(federation);
+                setUpActiveFed(newFed);
+                triggerClientsChange(newFed, federation);
+
+                // assert
+                // the coinbase information should be in the retiring fed client file
+                assertBlockWithTxHashIsInCoinbaseInformationMap(MAINNET_PARAMS, btcToRskRetiringFedClientFileStorage, blockWithPegin);
+
+                // recreate the block with the pegin is informed to the bridge
+                when(federatorSupport.isBlockHashInformedToBridge(blockHash)).thenReturn(true);
+                // calling to update bridge coinbase txs from the retiring fed client should send it to the bridge
+                retiringFedClient.updateBridgeBtcCoinbaseTransactions();
                 assertCoinbaseTxSentToBridge(coinbaseInformation);
             }
 
@@ -4018,34 +4294,71 @@ class BtcToRskClientTest {
             assertWTxIdIsInProofsFile(MAINNET_PARAMS, btcToRskRetiringFedClientFileStorage, tx);
         }
 
+        private void assertTxProofForBlockIsInRetiringFedClientProofsFile(BtcTransaction btcTx, Block blockWithTx) throws IOException {
+            Transaction tx = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, btcTx);
+            List<Proof> proofs = btcToRskRetiringFedClientFileStorage.read(MAINNET_PARAMS).getData().getTransactionProofs().get(tx.getWTxId());
+            assertTrue(proofs.stream().anyMatch(proof -> proof.getBlockHash().equals(blockWithTx.getHash())));
+        }
+
         private void assertWTxIdIsInRetiringFedClientTxsToBeSentMap(BtcTransaction btcTx) {
             Transaction tx = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, btcTx);
             assertWTxIdIsInTxsToBeSentMap(retiringFedClient, tx);
         }
 
-        private void assertTxSentToBridgeByActiveFedClient(BtcTransaction btcTx) throws IOException {
-            int expectedBlockWithTxHeight = 1;
-            assertTxSentToBridge(btcToRskActiveFedClientFileStorage, btcTx, expectedBlockWithTxHeight);
+        private void assertRegisterBtcTxSentToBridgeByActiveFedClient(BtcTransaction btcTx) throws IOException {
+            assertRegisterBtcTxSentToBridge(btcToRskActiveFedClientFileStorage, btcTx, DEFAULT_BLOCK_WITH_TX_INDEX);
         }
 
-        private void assertTxSentToBridge(BtcToRskClientFileStorage btcToRskClientFileStorage, BtcTransaction btcTx, int blockWithTxHeight) throws IOException {
+        private void assertRegisterBtcTxSentToBridge(BtcToRskClientFileStorage btcToRskClientFileStorage, BtcTransaction btcTx, int blockWithTxHeight) throws IOException {
             var tx = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, btcTx);
 
-            org.bitcoinj.core.PartialMerkleTree pmt = getPMT(btcToRskClientFileStorage, tx);
-            verify(federatorSupport).sendRegisterBtcTransaction(tx, blockWithTxHeight, pmt);
+            org.bitcoinj.core.PartialMerkleTree pmtForWTxId = getPMTForWTxId(btcToRskClientFileStorage, tx);
+            verify(federatorSupport).sendRegisterBtcTransaction(tx, blockWithTxHeight, pmtForWTxId);
+            verify(federatorSupport, never()).sendRegisterPegoutTransaction(eq(tx), anyInt(), any(PartialMerkleTree.class));
         }
 
-        private org.bitcoinj.core.PartialMerkleTree getPMT(BtcToRskClientFileStorage btcToRskClientFileStorage, Transaction tx) throws IOException {
+        private void assertRegisterPegoutTxSentToBridgeByActiveFedClient(BtcTransaction btcTx) throws IOException {
+            var tx = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, btcTx);
+
+            org.bitcoinj.core.PartialMerkleTree pmtForTxId = getPMTForTxId(btcToRskActiveFedClientFileStorage, tx);
+            verify(federatorSupport).sendRegisterPegoutTransaction(tx, DEFAULT_BLOCK_WITH_TX_INDEX, pmtForTxId);
+            verify(federatorSupport, never()).sendRegisterBtcTransaction(eq(tx), anyInt(), any(PartialMerkleTree.class));
+        }
+
+        private void assertRegisterPegoutTxSentToBridgeByRetiringFedClient(BtcTransaction btcTx) throws IOException {
+            var tx = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, btcTx);
+
+            org.bitcoinj.core.PartialMerkleTree pmt = getPMTForTxId(btcToRskRetiringFedClientFileStorage, tx);
+            verify(federatorSupport).sendRegisterPegoutTransaction(tx, DEFAULT_BLOCK_WITH_TX_INDEX, pmt);
+            verify(federatorSupport, never()).sendRegisterBtcTransaction(eq(tx), anyInt(), any(PartialMerkleTree.class));
+        }
+
+        private org.bitcoinj.core.PartialMerkleTree getPMTForWTxId(BtcToRskClientFileStorage btcToRskClientFileStorage, Transaction tx) throws IOException {
+            return getFirstProof(btcToRskClientFileStorage, tx).getPartialMerkleTree();
+        }
+
+        private org.bitcoinj.core.PartialMerkleTree getPMTForTxId(BtcToRskClientFileStorage btcToRskClientFileStorage, Transaction tx) throws IOException {
+            return getFirstProof(btcToRskClientFileStorage, tx).getNonWitnessPartialMerkleTree();
+        }
+
+        private Proof getFirstProof(BtcToRskClientFileStorage btcToRskClientFileStorage, Transaction tx) throws IOException {
             BtcToRskClientFileData fileData = btcToRskClientFileStorage.read(MAINNET_PARAMS).getData();
             List<Proof> proofs = fileData.getTransactionProofs().get(tx.getWTxId());
 
-            Proof proof = proofs.get(0);
-            return proof.getPartialMerkleTree();
+            return proofs.get(0);
         }
 
         private void assertTxNotSentToBridge(BtcTransaction btcTx) {
             var tx = ThinConverter.toOriginalInstance(MAINNET_BTC_PARAMS_STRING, btcTx);
             verify(federatorSupport, never()).sendRegisterBtcTransaction(eq(tx), anyInt(), any(PartialMerkleTree.class));
+            verify(federatorSupport, never()).sendRegisterPegoutTransaction(eq(tx), anyInt(), any(PartialMerkleTree.class));
+        }
+
+        private void triggerClientsChange(Federation newActiveFederation, Federation newRetiringFederation) {
+            // perform FederationWatcher actions, notifying the changes in the same order it does
+            var federationWatcherListener = new FederationWatcherListenerImpl(activeFedClient, retiringFedClient, mock(BtcReleaseClient.class));
+            federationWatcherListener.onActiveFederationChange(newActiveFederation);
+            federationWatcherListener.onRetiringFederationChange(newRetiringFederation);
         }
 
         private void restartNode(BtcToRskClientFileStorage btcToRskClientFileStorage, BtcToRskClient client, Federation federation) throws Exception {
@@ -4083,7 +4396,8 @@ class BtcToRskClientTest {
 
         Sha256Hash hash = Sha256Hash.of(new byte[]{1});
         BtcToRskClientFileData newData = new BtcToRskClientFileData();
-        newData.getTransactionProofs().put(hash, Collections.singletonList(new Proof(hash, new PartialMerkleTree(networkParameters, new byte[]{}, new ArrayList<>(), 0))));
+        PartialMerkleTree pmt = new PartialMerkleTree(networkParameters, new byte[]{}, new ArrayList<>(), 0);
+        newData.getTransactionProofs().put(hash, Collections.singletonList(new Proof(hash, pmt, pmt)));
 
         BtcToRskClientFileReadResult result = spy(new BtcToRskClientFileReadResult(true, newData));
         when(btcToRskClientFileStorageMock.read(any())).thenReturn(result);
