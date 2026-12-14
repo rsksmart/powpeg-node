@@ -1265,7 +1265,7 @@ class BtcToRskClientTest {
         bitcoinWrapper.setBlocks(blocks);
 
         PeginInstructionsProvider peginInstructionsProvider = mock(PeginInstructionsProvider.class);
-        when(peginInstructionsProvider.buildPeginInstructions(any())).thenThrow(PeginInstructionsException.class);
+        when(peginInstructionsProvider.buildPeginInstructions(any(), any())).thenThrow(PeginInstructionsException.class);
 
         BtcToRskClient client = btcToRskClientBuilder
             .withActivationConfig(activationConfig)
@@ -1312,7 +1312,7 @@ class BtcToRskClientTest {
         when(btcLockSenderProvider.tryGetBtcLockSender(any())).thenReturn(Optional.of(btcLockSender));
 
         PeginInstructionsProvider peginInstructionsProvider = mock(PeginInstructionsProvider.class);
-        when(peginInstructionsProvider.buildPeginInstructions(any())).thenThrow(PeginInstructionsException.class);
+        when(peginInstructionsProvider.buildPeginInstructions(any(), any())).thenThrow(PeginInstructionsException.class);
 
         BtcToRskClient client = btcToRskClientBuilder
             .withActivationConfig(activationConfig)
@@ -4324,7 +4324,7 @@ class BtcToRskClientTest {
         when(btcLockSenderProvider.tryGetBtcLockSender(any())).thenReturn(Optional.of(btcLockSender));
 
         PeginInstructionsProvider peginInstructionsProvider = mock(PeginInstructionsProvider.class);
-        when(peginInstructionsProvider.buildPeginInstructions(any())).thenReturn(Optional.empty());
+        when(peginInstructionsProvider.buildPeginInstructions(any(), any())).thenReturn(Optional.empty());
 
         BtcToRskClient btcToRskClient = spy(buildWithFactoryAndSetup(
             federatorSupport,
