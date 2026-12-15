@@ -44,7 +44,7 @@ public class BtcToRskClientBuilder {
         when(activationConfig.forBlock(anyLong())).thenReturn(mock(ActivationConfig.ForBlock.class));
         when(btcToRskClientFileStorage.read(any())).thenReturn(new BtcToRskClientFileReadResult(true, new BtcToRskClientFileData()));
         when(btcLockSenderProvider.tryGetBtcLockSender(any())).thenReturn(Optional.empty());
-        when(peginInstructionsProvider.buildPeginInstructions(any())).thenReturn(Optional.empty());
+        when(peginInstructionsProvider.buildPeginInstructions(any(), any())).thenReturn(Optional.empty());
         when(config.getActivationConfig()).thenReturn(this.activationConfig);
         when(config.shouldUpdateCollections()).thenReturn(true);
         when(config.shouldUpdateBridgeBtcBlockchain()).thenReturn(true);
