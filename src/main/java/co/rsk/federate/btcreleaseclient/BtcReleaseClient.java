@@ -535,7 +535,7 @@ public class BtcReleaseClient {
             String message = String.format("Error signing pegout created in rsk transaction %s", pegoutCreationRskTxHash);
             logger.error(message, e);
         } catch (ReleaseRequirementsEnforcerException e) {
-            logger.info("[signRelease] {}", e.getMessage(), e);
+            logger.info("[signRelease] {}", e.getMessage());
         } catch (HSMClientException | SignerMessageBuilderException e) {
             logger.error("[signRelease] {}", e.getMessage(), e);
         } catch (Exception e) {
