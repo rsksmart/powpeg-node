@@ -76,7 +76,11 @@ public class ReleaseRequirementsEnforcer {
             hsmBestBlockNumber,
             targetBlockNumber
         );
-        return hsmBestBlockNumber >= targetBlockNumber;
+
+        if (hsmBestBlockNumber == targetBlockNumber) {
+            return hsmBestBlock.getHash().equals(targetBlock.getHash());
+        }
+        return hsmBestBlockNumber > targetBlockNumber;
     }
 
     private void ensureAncestorBlockInPosition(

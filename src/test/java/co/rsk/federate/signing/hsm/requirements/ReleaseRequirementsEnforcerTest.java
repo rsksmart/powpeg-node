@@ -186,6 +186,30 @@ class ReleaseRequirementsEnforcerTest {
     }
 
     @Test
+    void enforce_whenHsmBestBlockIsAtReleaseCreationBlockHeightOnAnotherFork_throwsRREE_doesNotUpdateAncestor() throws Exception {
+        // arrange
+        // HSM best block is #4 like the release creation block (index 3), but its parent is #3 (index 2)
+        Block block3 = chain.get(2);
+        BlockHeader hsmBestBlockHeader = blockHeaderBuilder
+            .setNumber(4)
+            .setParentHashFromKeccak256(block3.getHash())
+            .build();
+        Block hsmBestBlock = new Block(
+            hsmBestBlockHeader,
+            Collections.emptyList(),
+            Collections.emptyList(),
+            true,
+            true
+        );
+        when(blockStore.getBlockByHash(hsmBestBlock.getHash().getBytes())).thenReturn(hsmBestBlock);
+        when(powHSMState.getBestBlockHash()).thenReturn(hsmBestBlock.getHash());
+
+        // act & assert
+        assertEnforcingThrowsRREE();
+        assertUpdateAncestorBlockWasNotCalled();
+    }
+
+    @Test
     void enforce_whenHsmBestBlockIsNotInTheNodeBlockStore_throwsHSMClientException() throws Exception {
         // arrange
         // The HSM reports another best block the node doesn't have (not registered in the block store)
