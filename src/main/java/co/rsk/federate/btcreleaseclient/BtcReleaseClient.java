@@ -22,6 +22,7 @@ import co.rsk.federate.signing.InvalidSignatureException;
 import co.rsk.federate.signing.SegwitSigHashCalculatorImpl;
 import co.rsk.federate.signing.SigHashCalculator;
 import co.rsk.federate.signing.hsm.HSMClientException;
+import co.rsk.federate.signing.hsm.HSMVersion;
 import co.rsk.federate.signing.hsm.SignerException;
 import co.rsk.federate.signing.hsm.message.HSMReleaseCreationInformationException;
 import co.rsk.federate.signing.hsm.message.ReleaseCreationInformation;
@@ -201,7 +202,7 @@ public class BtcReleaseClient {
     private class BtcReleaseEthereumListener extends EthereumListenerAdapter {
         @Override
         public void onBestBlock(org.ethereum.core.Block block, List<TransactionReceipt> receipts) {
-            if (!shouldProcessPegouts()) {
+            if (shouldSkipProcessingPegouts()) {
                 logger.warn("[onBestBlock] Node is not ready to process pegouts");
                 return;
             }
@@ -222,7 +223,7 @@ public class BtcReleaseClient {
 
         @Override
         public void onBlock(org.ethereum.core.Block block, List<TransactionReceipt> receipts) {
-            if (!shouldProcessPegouts()) {
+            if (shouldSkipProcessingPegouts()) {
                 logger.warn("[onBlock] Node is not ready to process pegouts");
                 return;
             }
@@ -245,15 +246,15 @@ public class BtcReleaseClient {
             return pegoutLogs.map(info -> convertToBtcTxFromSolidityData(info.getData()));
         }
 
-        private boolean shouldProcessPegouts() {
+        private boolean shouldSkipProcessingPegouts() {
             boolean hasBetterBlockToSync = nodeBlockProcessor.hasBetterBlockToSync();
             logger.trace(
-                "[shouldProcessPegouts] isPegoutEnabled: {}, hasBetterBlockToSync: {}",
+                "[shouldSkipProcessingPegouts] isPegoutEnabled: {}, hasBetterBlockToSync: {}",
                 isPegoutEnabled,
                 hasBetterBlockToSync
             );
 
-            return isPegoutEnabled && !hasBetterBlockToSync;
+            return !isPegoutEnabled || hasBetterBlockToSync;
         }
 
         /**
@@ -311,6 +312,7 @@ public class BtcReleaseClient {
         try {
             logger.info("[processReleases] Starting signing process with {} pegouts", pegouts.size());
             int version = signer.getVersionForKeyId(BTC.getKeyId());
+            HSMVersion signerVersion = HSMVersion.fromNumber(version);
             // Get pegout information and store it in a new list
             List<ReleaseCreationInformation> pegoutsReadyToSign = new ArrayList<>();
             for (Map.Entry<Keccak256, BtcTransaction> pegout : pegouts) {
@@ -330,7 +332,7 @@ public class BtcReleaseClient {
             pegoutsReadyToSign.sort((a, b) -> (int) (b.getPegoutCreationBlock().getNumber() - a.getPegoutCreationBlock().getNumber()));
             // Sign only the first element
             if (!pegoutsReadyToSign.isEmpty()) {
-                signRelease(version, pegoutsReadyToSign.get(0));
+                signRelease(signerVersion, pegoutsReadyToSign.get(0));
             }
         } catch (Exception e) {
             logger.error("[processReleases] There was an error trying to process pegouts", e);
@@ -478,7 +480,9 @@ public class BtcReleaseClient {
         }
     }
 
-    protected void signRelease(int signerVersion, ReleaseCreationInformation pegoutCreationInformation) {
+    private void signRelease(HSMVersion signerVersion, ReleaseCreationInformation pegoutCreationInformation) {
+        co.rsk.bitcoinj.core.Context.propagate(new co.rsk.bitcoinj.core.Context(bridgeConstants.getBtcParams()));
+
         Keccak256 pegoutCreationRskTxHash = pegoutCreationInformation.getPegoutCreationRskTxHash();
         BtcTransaction pegoutBtcTx = pegoutCreationInformation.getPegoutBtcTx();
         logger.debug(
@@ -490,10 +494,9 @@ public class BtcReleaseClient {
         try {
             logger.trace("[signRelease] Enforce signer requirements");
             releaseRequirementsEnforcer.enforce(signerVersion, pegoutCreationInformation);
-            co.rsk.bitcoinj.core.Context.propagate(new co.rsk.bitcoinj.core.Context(bridgeConstants.getBtcParams()));
             List<byte[]> signatures = new ArrayList<>();
             SignerMessageBuilder messageBuilder = signerMessageBuilderFactory.buildFromConfig(
-                signerVersion,
+                signerVersion.getNumber(),
                 pegoutCreationInformation
             );
 
@@ -531,8 +534,10 @@ public class BtcReleaseClient {
         } catch (SignerException e) {
             String message = String.format("Error signing pegout created in rsk transaction %s", pegoutCreationRskTxHash);
             logger.error(message, e);
-        } catch (HSMClientException | SignerMessageBuilderException | ReleaseRequirementsEnforcerException e) {
-            logger.error("[signRelease] {}", e.getMessage());
+        } catch (ReleaseRequirementsEnforcerException e) {
+            logger.info("[signRelease] {}", e.getMessage());
+        } catch (HSMClientException | SignerMessageBuilderException e) {
+            logger.error("[signRelease] {}", e.getMessage(), e);
         } catch (Exception e) {
             String message = String.format(
                 "[signRelease] There was an error trying to sign pegout created in rsk tx: %s and btc transaction: %s",

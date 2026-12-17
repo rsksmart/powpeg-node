@@ -20,6 +20,7 @@ import co.rsk.federate.config.PowpegNodeSystemProperties;
 import co.rsk.federate.signing.*;
 import co.rsk.federate.signing.hsm.HSMClientException;
 import co.rsk.federate.signing.hsm.SignerException;
+import co.rsk.federate.signing.hsm.client.HSMBookkeepingClient;
 import co.rsk.federate.signing.hsm.client.HSMSignature;
 import co.rsk.federate.signing.hsm.client.HSMSigningClient;
 import co.rsk.federate.signing.hsm.client.HSMSigningClientProvider;
@@ -81,6 +82,7 @@ class BtcReleaseClientTest {
     private BtcReleaseClient client;
     private FederatorSupport federatorSupport;
     private ECDSASigner signer;
+    private HSMSigningClient hsmClient;
 
     @BeforeEach
     void setup() {
@@ -89,6 +91,7 @@ class BtcReleaseClientTest {
         blockStore = mock(BlockStore.class);
         federatorSupport = mock(FederatorSupport.class);
         signer = mock(ECDSASigner.class);
+        hsmClient = mock(HSMSigningClient.class);
 
         long blockNumber = 5_000L;
         when(bestBlock.getNumber()).thenReturn(blockNumber);
@@ -350,6 +353,7 @@ class BtcReleaseClientTest {
         private SortedMap<Keccak256, BtcTransaction> releases;
         private SignerMessageBuilderFactory signerMessageBuilderFactory;
         private ReleaseCreationInformationGetter releaseCreationInformationGetter;
+        private ReleaseRequirementsEnforcer releaseRequirementsEnforcer;
         private List<Transaction> rskTxsList;
 
         @BeforeEach
@@ -362,6 +366,7 @@ class BtcReleaseClientTest {
 
             releaseCreationInformationGetter = new ReleaseCreationInformationGetter(receiptStore, blockStore);
             signerMessageBuilderFactory = new SignerMessageBuilderFactory(receiptStore);
+            releaseRequirementsEnforcer = mock(ReleaseRequirementsEnforcer.class);
         }
 
         void testnetPowpegNodeSetUp() {
@@ -1089,7 +1094,7 @@ class BtcReleaseClientTest {
         void processReleases_signWithHSMSigner_whenHSMReturnsFaultySignature_shouldNotSign() throws Exception {
             // Arrange
             setUpReleaseTxFromFed(segwitFederation);
-            HSMSigningClient hsmClient = setUpHSMSigner(hsm1BtcPubKey, S_FAULT, null);
+            setUpHSMSigner(hsm1BtcPubKey, S_FAULT, null);
             setUpNewClient(segwitFederation, hsm1Member);
 
             // act
@@ -1106,7 +1111,7 @@ class BtcReleaseClientTest {
             // with a recovery id, HSMSignature skips the public key recovery,
             // so the signature check in BtcReleaseClient is the only protection
             setUpReleaseTxFromFed(segwitFederation);
-            HSMSigningClient hsmClient = setUpHSMSigner(hsm1BtcPubKey, S_FAULT, RECOVERY_ID);
+            setUpHSMSigner(hsm1BtcPubKey, S_FAULT, RECOVERY_ID);
             setUpNewClient(segwitFederation, hsm1Member);
 
             // act
@@ -1117,12 +1122,32 @@ class BtcReleaseClientTest {
             assertTxWasNotSigned(releaseCreationRskTxHash);
         }
 
+        @Test
+        void processReleases_signWithHSM_whenHsmIsUpdatingItsState_shouldNotSign() throws Exception {
+            // Arrange
+            setUpReleaseTxFromFed(segwitFederation);
+
+            HSMBookkeepingClient hsmBookkeepingClient = mock(HSMBookkeepingClient.class);
+            PowHSMState powHSMState = new PowHSMState(rskBlockHash.toHexString(), rskBlockHash.toHexString(), true);
+            when(hsmBookkeepingClient.getPowHSMState()).thenReturn(powHSMState);
+
+            releaseRequirementsEnforcer = new ReleaseRequirementsEnforcer(blockStore, hsmBookkeepingClient);
+            setUpHSMSigner(hsm1BtcPubKey, NO_FAULT, null);
+            setUpNewClient(segwitFederation, hsm1Member);
+
+            // act
+            client.processReleases(releases.entrySet());
+
+            // assert
+            verify(hsmClient, never()).sign(eq(HSM_BTC_KEY_ID), any(SignerMessage.class));
+            assertTxWasNotSigned(releaseCreationRskTxHash);
+        }
+
         /**
          * Replaces the mocked signer with a real ECDSAHSMSigner backed by a mocked HSM client.
          * The client signs the message with the given key and adds sFault to s, to simulate a device glitch.
          */
-        private HSMSigningClient setUpHSMSigner(BtcECKey hsmKey, BigInteger sFault, Byte recoveryId) throws HSMClientException {
-            HSMSigningClient hsmClient = mock(HSMSigningClient.class);
+        private void setUpHSMSigner(BtcECKey hsmKey, BigInteger sFault, Byte recoveryId) throws HSMClientException {
             when(hsmClient.getVersion()).thenReturn(TestUtils.getLatestHsmVersion());
             when(hsmClient.getPublicKey(HSM_BTC_KEY_ID)).thenReturn(hsmKey.getPubKey());
             when(hsmClient.sign(eq(HSM_BTC_KEY_ID), any(SignerMessage.class))).thenAnswer(invocation -> {
@@ -1138,8 +1163,6 @@ class BtcReleaseClientTest {
             ECDSAHSMSigner hsmSigner = new ECDSAHSMSigner(clientProvider);
             hsmSigner.addKeyMapping(BTC.getKeyId(), HSM_BTC_KEY_ID);
             signer = hsmSigner;
-
-            return hsmClient;
         }
 
         private BtcTransaction buildUnprocessableReleaseTx(Federation federation) {
@@ -1200,7 +1223,7 @@ class BtcReleaseClientTest {
                 signer,
                 signerMessageBuilderFactory,
                 releaseCreationInformationGetter,
-                mock(ReleaseRequirementsEnforcer.class)
+                releaseRequirementsEnforcer
             );
 
             client.start(federation);
