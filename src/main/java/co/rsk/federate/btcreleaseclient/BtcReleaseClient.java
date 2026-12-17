@@ -22,7 +22,6 @@ import co.rsk.federate.signing.InvalidSignatureException;
 import co.rsk.federate.signing.SegwitSigHashCalculatorImpl;
 import co.rsk.federate.signing.SigHashCalculator;
 import co.rsk.federate.signing.hsm.HSMClientException;
-import co.rsk.federate.signing.hsm.HSMUnsupportedVersionException;
 import co.rsk.federate.signing.hsm.HSMVersion;
 import co.rsk.federate.signing.hsm.SignerException;
 import co.rsk.federate.signing.hsm.message.HSMReleaseCreationInformationException;
@@ -100,7 +99,6 @@ public class BtcReleaseClient {
 
     private PeerGroup peerGroup;
     private ECDSASigner signer;
-    private HSMVersion signerVersion;
     private BtcReleaseEthereumListener blockListener;
     private SignerMessageBuilderFactory signerMessageBuilderFactory;
     private ReleaseCreationInformationGetter releaseCreationInformationGetter;
@@ -131,14 +129,6 @@ public class BtcReleaseClient {
     ) throws BtcReleaseClientException {
         this.signer = signer;
         logger.debug("[setup] Signer: {}", signer.getClass());
-        try {
-            int version = signer.getVersionForKeyId(BTC.getKeyId());
-            this.signerVersion = HSMVersion.fromNumber(version);
-            logger.info("[setup] Signer version: {}", signerVersion.getNumber());
-        } catch (SignerException | HSMUnsupportedVersionException e) {
-            logger.error("[setup] Wrong signer version", e);
-            throw new BtcReleaseClientException("Error configuring signer", e);
-        }
 
         org.bitcoinj.core.Context btcContext = new org.bitcoinj.core.Context(
             ThinConverter.toOriginalInstance(bridgeConstants.getBtcParamsString()));
@@ -321,6 +311,8 @@ public class BtcReleaseClient {
     protected void processReleases(Set<Map.Entry<Keccak256, BtcTransaction>> pegouts) {
         try {
             logger.info("[processReleases] Starting signing process with {} pegouts", pegouts.size());
+            int version = signer.getVersionForKeyId(BTC.getKeyId());
+            HSMVersion signerVersion = HSMVersion.fromNumber(version);
             // Get pegout information and store it in a new list
             List<ReleaseCreationInformation> pegoutsReadyToSign = new ArrayList<>();
             for (Map.Entry<Keccak256, BtcTransaction> pegout : pegouts) {
