@@ -1,7 +1,6 @@
 package co.rsk.federate.btcreleaseclient;
 
 import static co.rsk.federate.signing.PowPegNodeKeyId.BTC;
-import static co.rsk.peg.bitcoin.BitcoinUtils.inputHasWitness;
 
 import co.rsk.bitcoinj.core.BtcECKey;
 import co.rsk.bitcoinj.core.BtcTransaction;
@@ -19,7 +18,7 @@ import co.rsk.federate.config.PowpegNodeSystemProperties;
 import co.rsk.federate.signing.ECDSASigner;
 import co.rsk.federate.signing.FederationCantSignException;
 import co.rsk.federate.signing.FederatorAlreadySignedException;
-import co.rsk.federate.signing.LegacySigHashCalculatorImpl;
+import co.rsk.federate.signing.InvalidSignatureException;
 import co.rsk.federate.signing.SegwitSigHashCalculatorImpl;
 import co.rsk.federate.signing.SigHashCalculator;
 import co.rsk.federate.signing.hsm.HSMClientException;
@@ -159,7 +158,7 @@ public class BtcReleaseClient {
         if (!federation.isMember(federationMember)) {
             logger.warn(
                 "[start] Member {} is not part of the federation {}, skipping. This node will not sign pegouts for it",
-                federationMember.getBtcPublicKey(),
+                federationMember,
                 federation.getAddress()
             );
             return;
@@ -454,18 +453,13 @@ public class BtcReleaseClient {
             BtcECKey federatorPublicKey = signer.getPublicKey(BTC.getKeyId()).toBtcKey();
             logger.trace("[validateTxCanBeSigned] Federator public key {}", federatorPublicKey);
 
+            SigHashCalculator sigHashCalculator = new SegwitSigHashCalculatorImpl(releaseCreationInformation.getUtxoOutpointValues());
             for (int inputIndex = 0; inputIndex < pegoutBtcTx.getInputs().size(); inputIndex++) {
                 // Check if input is not already signed by the current federator
                 logger.trace(
                     "[validateTxCanBeSigned] Checking if the input {} is not already signed by the current federator",
                     inputIndex
                 );
-
-                SigHashCalculator sigHashCalculator = new LegacySigHashCalculatorImpl();
-                if (inputHasWitness(pegoutBtcTx, inputIndex)) {
-                    sigHashCalculator = new SegwitSigHashCalculatorImpl(releaseCreationInformation.getUtxoOutpointValues());
-                }
-
                 co.rsk.bitcoinj.core.Sha256Hash sigHash = sigHashCalculator.calculate(pegoutBtcTx, inputIndex);
                 if (BridgeUtils.isInputSignedByThisFederator(pegoutBtcTx, inputIndex, federatorPublicKey, sigHash)) {
                     String message = String.format(
@@ -498,18 +492,31 @@ public class BtcReleaseClient {
             releaseRequirementsEnforcer.enforce(signerVersion, pegoutCreationInformation);
             co.rsk.bitcoinj.core.Context.propagate(new co.rsk.bitcoinj.core.Context(bridgeConstants.getBtcParams()));
             List<byte[]> signatures = new ArrayList<>();
+            SignerMessageBuilder messageBuilder = signerMessageBuilderFactory.buildFromConfig(
+                signerVersion,
+                pegoutCreationInformation
+            );
+
+            // Verify the signature against the federation member key known by the bridge
+            BtcECKey federatorPublicKey = federatorSupport.getFederationMember().getBtcPublicKey();
             int inputsSize = pegoutBtcTx.getInputs().size();
             for (int inputIndex = 0; inputIndex < inputsSize; inputIndex++) {
-                SignerMessageBuilder messageBuilder = signerMessageBuilderFactory.buildFromConfig(
-                    signerVersion,
-                    pegoutCreationInformation,
-                    inputIndex
-                );
                 SignerMessage messageToSign = messageBuilder.buildMessageForIndex(inputIndex);
                 logger.trace("[signRelease] Message to sign: {}", messageToSign.getClass());
                 ECKey.ECDSASignature ethSig = signer.sign(BTC.getKeyId(), messageToSign);
-                logger.debug("[signRelease] Message successfully signed");
                 BtcECKey.ECDSASignature sig = new BtcECKey.ECDSASignature(ethSig.r, ethSig.s);
+
+                co.rsk.bitcoinj.core.Sha256Hash signedSigHash = co.rsk.bitcoinj.core.Sha256Hash.wrap(messageToSign.getBytes());
+                if (!federatorPublicKey.verify(signedSigHash, sig)) {
+                    String message = String.format(
+                        "HSM produced an invalid signature for input %d of pegout %s created in rsk tx %s",
+                        inputIndex,
+                        pegoutBtcTx.getHash(),
+                        pegoutCreationRskTxHash
+                    );
+                    throw new InvalidSignatureException(message);
+                }
+                logger.debug("[signRelease] Message successfully signed");
                 signatures.add(sig.encodeToDER());
             }
 
@@ -518,6 +525,9 @@ public class BtcReleaseClient {
 
             pegoutSignedCache.putIfAbsent(pegoutCreationRskTxHash);
             logger.trace("[signRelease] Put pegoutCreationRskTxHash {} in the pegouts signed cache", pegoutCreationRskTxHash);
+        } catch (InvalidSignatureException e) {
+            String message = String.format("[signRelease] Invalid HSM signature for pegout %s. Signatures will not be sent to the bridge", pegoutCreationRskTxHash);
+            logger.error(message, e);
         } catch (SignerException e) {
             String message = String.format("Error signing pegout created in rsk transaction %s", pegoutCreationRskTxHash);
             logger.error(message, e);
