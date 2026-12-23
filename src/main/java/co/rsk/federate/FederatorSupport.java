@@ -1,6 +1,6 @@
 package co.rsk.federate;
 
-import co.rsk.bitcoinj.core.Address;
+import co.rsk.bitcoinj.core.LegacyAddress;
 import co.rsk.bitcoinj.core.NetworkParameters;
 import co.rsk.core.RskAddress;
 import co.rsk.federate.adapter.ThinConverter;
@@ -232,9 +232,9 @@ public class FederatorSupport {
         this.bridgeTransactionSender.sendRskTx(federatorAddress, signer, Bridge.UPDATE_COLLECTIONS);
     }
 
-    public Address getFederationAddress() {
+    public LegacyAddress getFederationAddress() {
         String federationAddress = this.bridgeTransactionSender.callTx(federatorAddress, Bridge.GET_FEDERATION_ADDRESS);
-        return Address.fromBase58(getBtcParams(), federationAddress);
+        return LegacyAddress.fromBase58(getBtcParams(), federationAddress);
     }
 
     public Integer getFederationSize() {
@@ -271,14 +271,14 @@ public class FederatorSupport {
         return federationCreationBlockNumber.longValue();
     }
 
-    public Optional<Address> getRetiringFederationAddress() {
+    public Optional<LegacyAddress> getRetiringFederationAddress() {
         String addressString = this.bridgeTransactionSender.callTx(federatorAddress, Bridge.GET_RETIRING_FEDERATION_ADDRESS);
 
         if (addressString.isEmpty()) {
             return Optional.empty();
         }
 
-        return Optional.of(Address.fromBase58(getBtcParams(), addressString));
+        return Optional.of(LegacyAddress.fromBase58(getBtcParams(), addressString));
     }
 
     public long getRetiringFederationCreationBlockNumber() {
@@ -328,7 +328,7 @@ public class FederatorSupport {
         return Instant.ofEpochSecond(creationTime.longValue());
     }
 
-    public Optional<Address> getProposedFederationAddress() {
+    public Optional<LegacyAddress> getProposedFederationAddress() {
         String proposedFederationAddress = bridgeTransactionSender.callTx(
             federatorAddress,
             Bridge.GET_PROPOSED_FEDERATION_ADDRESS
@@ -336,7 +336,7 @@ public class FederatorSupport {
 
         return Optional.ofNullable(proposedFederationAddress)
             .filter(addr -> !addr.isEmpty())
-            .map(addr -> Address.fromBase58(getBtcParams(), addr));
+            .map(addr -> LegacyAddress.fromBase58(getBtcParams(), addr));
     }
 
     public Optional<Integer> getProposedFederationSize() {

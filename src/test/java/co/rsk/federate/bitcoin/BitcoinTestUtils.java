@@ -9,6 +9,7 @@ import static co.rsk.peg.bitcoin.BitcoinUtils.createBaseInputScriptThatSpendsFro
 import static co.rsk.peg.bitcoin.BitcoinUtils.extractRedeemScriptFromInput;
 
 import co.rsk.bitcoinj.core.Address;
+import co.rsk.bitcoinj.core.LegacyAddress;
 import co.rsk.bitcoinj.core.BtcECKey;
 import co.rsk.bitcoinj.core.BtcTransaction;
 import co.rsk.bitcoinj.core.Coin;
@@ -100,10 +101,10 @@ public final class BitcoinTestUtils {
         return key.toAddress(networkParameters);
     }
 
-    public static Address createP2SHMultisigAddress(NetworkParameters networkParameters, List<BtcECKey> keys) {
+    public static LegacyAddress createP2SHMultisigAddress(NetworkParameters networkParameters, List<BtcECKey> keys) {
         Script redeemScript = ScriptBuilder.createRedeemScript((keys.size() / 2) + 1, keys);
         Script outputScript = ScriptBuilder.createP2SHOutputScript(redeemScript);
-        return Address.fromP2SHScript(networkParameters, outputScript);
+        return LegacyAddress.fromP2SHScript(networkParameters, outputScript);
     }
 
     public static void signTransactionInputFromP2shMultiSig(BtcTransaction transaction, int inputIndex, List<BtcECKey> keys) {
@@ -279,7 +280,7 @@ public final class BitcoinTestUtils {
         addOutputToFed(svpFundTransaction, proposedFederation.getAddress(), svpFundTxOutputsAmountToSend);
         Script flyoverProposedFederationRedeemScript = getFlyoverFederationRedeemScript(bridgeConstants.getProposedFederationFlyoverPrefix(), proposedFederation.getRedeemScript());
         Script flyoverProposedFedScript = ScriptBuilder.createP2SHP2WSHOutputScript(flyoverProposedFederationRedeemScript);
-        Address flyoverProposedFederationAddress = Address.fromP2SHScript(networkParameters, flyoverProposedFedScript);
+        LegacyAddress flyoverProposedFederationAddress = LegacyAddress.fromP2SHScript(networkParameters, flyoverProposedFedScript);
         addOutputToFed(svpFundTransaction, flyoverProposedFederationAddress, svpFundTxOutputsAmountToSend);
 
         Coin changeAmount = prevAmount

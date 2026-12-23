@@ -1501,7 +1501,7 @@ class BtcToRskClientTest {
         bitcoinWrapper.setBlocks(blocks);
 
         BtcLockSender btcLockSender = mock(BtcLockSender.class);
-        when(btcLockSender.getBTCAddress()).thenReturn(mock(co.rsk.bitcoinj.core.Address.class));
+        when(btcLockSender.getBTCAddress()).thenReturn(mock(co.rsk.bitcoinj.core.LegacyAddress.class));
         BtcLockSenderProvider btcLockSenderProvider = mock(BtcLockSenderProvider.class);
         when(btcLockSenderProvider.tryGetBtcLockSender(any())).thenReturn(Optional.of(btcLockSender));
 

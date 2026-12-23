@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import co.rsk.bitcoinj.core.Address;
+import co.rsk.bitcoinj.core.LegacyAddress;
 import co.rsk.bitcoinj.core.BtcECKey;
 import co.rsk.bitcoinj.core.NetworkParameters;
 import co.rsk.federate.bitcoin.BitcoinTestUtils;
@@ -85,7 +86,7 @@ class FederationProviderFromFederatorSupportTest {
         List<BtcECKey> unknownFederationKeys = Arrays.asList(
             buildBtcECKey(10000), buildBtcECKey(20000), buildBtcECKey(30000)
         );
-        Address unknownFederationAddress = BitcoinTestUtils.createP2SHMultisigAddress(networkParameters, unknownFederationKeys);
+        LegacyAddress unknownFederationAddress = BitcoinTestUtils.createP2SHMultisigAddress(networkParameters, unknownFederationKeys);
         when(federatorSupportMock.getFederationAddress()).thenReturn(unknownFederationAddress);
 
         // act & assert
@@ -95,7 +96,7 @@ class FederationProviderFromFederatorSupportTest {
     @Test
     void getActiveFederationAddress() {
         // Arrange
-        Address expectedRandomAddress = new BtcECKey().toAddress(networkParameters);
+        LegacyAddress expectedRandomAddress = new BtcECKey().toAddress(networkParameters);
         when(federatorSupportMock.getBtcParams()).thenReturn(networkParameters);
         when(federatorSupportMock.getFederationAddress()).thenReturn(expectedRandomAddress);
         // Act
@@ -202,10 +203,10 @@ class FederationProviderFromFederatorSupportTest {
     void getProposedFederationAddress_whenAddressExists_shouldReturnAddress() {
         // Arrange
         Federation proposedFederation = createP2shP2wshErpFederation();
-        Address expectedFederationAddress = proposedFederation.getAddress();
+        LegacyAddress expectedFederationAddress = proposedFederation.getAddress();
         when(federatorSupportMock.getProposedFederationAddress()).thenReturn(Optional.of(expectedFederationAddress));
         // Act
-        Optional<Address> actualProposedFederationAddress = federationProvider.getProposedFederationAddress();
+        Optional<LegacyAddress> actualProposedFederationAddress = federationProvider.getProposedFederationAddress();
         // Assert
         assertTrue(actualProposedFederationAddress.isPresent());
         assertEquals(expectedFederationAddress, actualProposedFederationAddress.get());
@@ -216,7 +217,7 @@ class FederationProviderFromFederatorSupportTest {
         // Arrange
         when(federatorSupportMock.getProposedFederationAddress()).thenReturn(Optional.empty());
         // Act
-        Optional<Address> result = federationProvider.getProposedFederationAddress();
+        Optional<LegacyAddress> result = federationProvider.getProposedFederationAddress();
         // Assert
         assertFalse(result.isPresent());
     }

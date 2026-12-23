@@ -3,7 +3,7 @@ package co.rsk.federate;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-import co.rsk.bitcoinj.core.Address;
+import co.rsk.bitcoinj.core.LegacyAddress;
 import co.rsk.bitcoinj.core.BtcECKey;
 import co.rsk.bitcoinj.core.BtcTransaction;
 import co.rsk.bitcoinj.core.NetworkParameters;
@@ -42,7 +42,7 @@ import org.mockito.stubbing.Answer;
 class FederatorSupportTest {
     private static final NetworkParameters NETWORK_PARAMETERS = BridgeMainNetConstants.getInstance().getBtcParams();
     private static final List<BtcECKey> KEYS = BitcoinTestUtils.getBtcEcKeysFromSeeds(new String[]{"k1", "k2", "k3"}, true);
-    private static final Address DEFAULT_ADDRESS = BitcoinTestUtils.createP2SHMultisigAddress(NETWORK_PARAMETERS, KEYS);
+    private static final LegacyAddress DEFAULT_ADDRESS = BitcoinTestUtils.createP2SHMultisigAddress(NETWORK_PARAMETERS, KEYS);
     private static final byte[] PUBLIC_KEY = ECKey.fromPrivate(BigInteger.valueOf(100)).getPubKey();
 
     private BridgeTransactionSender bridgeTransactionSender;
@@ -204,7 +204,7 @@ class FederatorSupportTest {
         ).thenReturn("");
 
         // Act
-        Optional<Address> result = federatorSupport.getProposedFederationAddress();
+        Optional<LegacyAddress> result = federatorSupport.getProposedFederationAddress();
 
         // Assert
         assertTrue(result.isEmpty());
@@ -219,7 +219,7 @@ class FederatorSupportTest {
         ).thenReturn(null);
 
         // Act
-        Optional<Address> result = federatorSupport.getProposedFederationAddress();
+        Optional<LegacyAddress> result = federatorSupport.getProposedFederationAddress();
 
         // Assert
         assertTrue(result.isEmpty());
@@ -234,7 +234,7 @@ class FederatorSupportTest {
         ).thenReturn(DEFAULT_ADDRESS.toBase58());
 
         // Act
-        Optional<Address> result = federatorSupport.getProposedFederationAddress();
+        Optional<LegacyAddress> result = federatorSupport.getProposedFederationAddress();
 
         // Assert
         assertTrue(result.isPresent());

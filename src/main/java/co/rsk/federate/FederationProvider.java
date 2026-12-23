@@ -17,7 +17,7 @@
  */
 package co.rsk.federate;
 
-import co.rsk.bitcoinj.core.Address;
+import co.rsk.bitcoinj.core.LegacyAddress;
 import co.rsk.peg.federation.Federation;
 import java.util.Optional;
 
@@ -38,9 +38,9 @@ public interface FederationProvider {
     /**
      * Retrieves the address of the currently active federation.
      *
-     * @return the {@link Address} of the active federation
+     * @return the {@link LegacyAddress} of the active federation
      */
-    Address getActiveFederationAddress();
+    LegacyAddress getActiveFederationAddress();
 
     /**
      * Retrieves the currently retiring federation, if one exists. This federation is in transition 
@@ -53,9 +53,9 @@ public interface FederationProvider {
     /**
      * Retrieves the address of the currently retiring federation, if one exists.
      *
-     * @return an {@link Optional} containing the {@link Address} of the retiring federation, or {@link Optional#empty()} if none exists
+     * @return an {@link Optional} containing the {@link LegacyAddress} of the retiring federation, or {@link Optional#empty()} if none exists
      */
-    Optional<Address> getRetiringFederationAddress();
+    Optional<LegacyAddress> getRetiringFederationAddress();
 
     /**
      * Retrieves the currently proposed federation, if one exists. This federation is awaiting validation.
@@ -67,7 +67,7 @@ public interface FederationProvider {
     /**
      * Retrieves the address of the currently proposed federation, if one exists.
      *
-     * @return an {@link Optional} containing the {@link Address} of the proposed federation, or {@link Optional#empty()} if none exists
+     * @return an {@link Optional} containing the {@link LegacyAddress} of the proposed federation, or {@link Optional#empty()} if none exists
      */
-    Optional<Address> getProposedFederationAddress();
+    Optional<LegacyAddress> getProposedFederationAddress();
 }

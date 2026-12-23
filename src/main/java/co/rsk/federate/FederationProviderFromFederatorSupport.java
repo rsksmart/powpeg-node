@@ -20,7 +20,7 @@ package co.rsk.federate;
 import static co.rsk.peg.federation.FederationChangeResponseCode.FEDERATION_NON_EXISTENT;
 import static co.rsk.peg.federation.FederationMember.KeyType;
 
-import co.rsk.bitcoinj.core.Address;
+import co.rsk.bitcoinj.core.LegacyAddress;
 import co.rsk.bitcoinj.core.BtcECKey;
 import co.rsk.bitcoinj.core.NetworkParameters;
 import co.rsk.peg.federation.*;
@@ -75,13 +75,13 @@ public class FederationProviderFromFederatorSupport implements FederationProvide
         NetworkParameters btcParams = federatorSupport.getBtcParams();
         FederationArgs federationArgs = new FederationArgs(members, creationTime, creationBlockNumber, btcParams);
 
-        Address activeFederationAddress = getActiveFederationAddress();
+        LegacyAddress activeFederationAddress = getActiveFederationAddress();
         logger.debug("[getActiveFederation] Attempting to get active federation with address {}", activeFederationAddress);
         return buildFederation(federationArgs, activeFederationAddress);
     }
 
     @Override
-    public Address getActiveFederationAddress() {
+    public LegacyAddress getActiveFederationAddress() {
         return federatorSupport.getFederationAddress();
     }
 
@@ -93,7 +93,7 @@ public class FederationProviderFromFederatorSupport implements FederationProvide
             return Optional.empty();
         }
 
-        Address retiringFederationAddress = getRetiringFederationAddress().orElseThrow(IllegalStateException::new);
+        LegacyAddress retiringFederationAddress = getRetiringFederationAddress().orElseThrow(IllegalStateException::new);
         List<FederationMember> members = new ArrayList<>();
         for (int i = 0; i < federationSize; i++) {
             BtcECKey btcKey = BtcECKey.fromPublicOnly(federatorSupport.getRetiringFederatorPublicKeyOfType(i, FederationMember.KeyType.BTC).getPubKey());
@@ -115,7 +115,7 @@ public class FederationProviderFromFederatorSupport implements FederationProvide
     }
 
     @Override
-    public Optional<Address> getRetiringFederationAddress() {
+    public Optional<LegacyAddress> getRetiringFederationAddress() {
         return federatorSupport.getRetiringFederationAddress();
     }
 
@@ -157,12 +157,12 @@ public class FederationProviderFromFederatorSupport implements FederationProvide
     }
 
     @Override
-    public Optional<Address> getProposedFederationAddress() {
+    public Optional<LegacyAddress> getProposedFederationAddress() {
         return Optional.of(federatorSupport)
             .flatMap(FederatorSupport::getProposedFederationAddress);
     }
 
-    private Federation buildFederation(FederationArgs federationArgs, Address expectedFederationAddress) {
+    private Federation buildFederation(FederationArgs federationArgs, LegacyAddress expectedFederationAddress) {
         Federation federation = FederationFactory.buildP2shP2wshErpFederation(
             federationArgs,
             federationConstants.getErpFedPubKeysList(),

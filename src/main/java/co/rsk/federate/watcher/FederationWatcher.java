@@ -1,6 +1,6 @@
 package co.rsk.federate.watcher;
 
-import co.rsk.bitcoinj.core.Address;
+import co.rsk.bitcoinj.core.LegacyAddress;
 import co.rsk.federate.FederationProvider;
 import co.rsk.peg.federation.Federation;
 import org.ethereum.core.TransactionReceipt;
@@ -90,8 +90,8 @@ public class FederationWatcher {
     }
 
     private void updateProposedFederation() {
-        Optional<Address> currentlyProposedFederationAddress = federationProvider.getProposedFederationAddress();
-        Optional<Address> oldProposedFederationAddress = Optional.ofNullable(proposedFederation)
+        Optional<LegacyAddress> currentlyProposedFederationAddress = federationProvider.getProposedFederationAddress();
+        Optional<LegacyAddress> oldProposedFederationAddress = Optional.ofNullable(proposedFederation)
             .map(Federation::getAddress);
 
         boolean hasProposedFederationChanged = !currentlyProposedFederationAddress.equals(oldProposedFederationAddress);
@@ -110,11 +110,11 @@ public class FederationWatcher {
     }    
 
     private void updateActiveFederation() {
-        Address currentlyActiveFederationAddress = Objects.requireNonNull(
+        LegacyAddress currentlyActiveFederationAddress = Objects.requireNonNull(
             federationProvider.getActiveFederationAddress(),
             "The current active federation should always exist"
         );
-        Address oldActiveFederationAddress = Optional.ofNullable(activeFederation)
+        LegacyAddress oldActiveFederationAddress = Optional.ofNullable(activeFederation)
             .map(Federation::getAddress)
             .orElse(null);
 
@@ -133,8 +133,8 @@ public class FederationWatcher {
     }
 
     private void updateRetiringFederation() {
-        Optional<Address> currentlyRetiringFederationAddress = federationProvider.getRetiringFederationAddress();
-        Optional<Address> oldRetiringFederationAddress = Optional.ofNullable(retiringFederation)
+        Optional<LegacyAddress> currentlyRetiringFederationAddress = federationProvider.getRetiringFederationAddress();
+        Optional<LegacyAddress> oldRetiringFederationAddress = Optional.ofNullable(retiringFederation)
             .map(Federation::getAddress);
 
         boolean hasRetiringFederationChanged = !currentlyRetiringFederationAddress.equals(oldRetiringFederationAddress);

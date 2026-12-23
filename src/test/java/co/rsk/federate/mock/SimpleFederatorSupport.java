@@ -2,7 +2,7 @@ package co.rsk.federate.mock;
 
 import static co.rsk.peg.federation.FederationChangeResponseCode.FEDERATION_NON_EXISTENT;
 
-import co.rsk.bitcoinj.core.Address;
+import co.rsk.bitcoinj.core.LegacyAddress;
 import co.rsk.bitcoinj.core.NetworkParameters;
 import co.rsk.federate.FederatorSupport;
 import co.rsk.federate.config.TestSystemProperties;
@@ -69,7 +69,7 @@ public class SimpleFederatorSupport extends FederatorSupport {
     }
 
     @Override
-    public Address getFederationAddress() {
+    public LegacyAddress getFederationAddress() {
         return federation.getAddress();
     }
 

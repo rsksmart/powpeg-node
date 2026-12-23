@@ -235,8 +235,8 @@ class BitcoinWrapperImplTest {
         }
 
         // Create a tx from the fed to a random p2-pkh btc address
-        final co.rsk.bitcoinj.core.Address randomAddress =
-            co.rsk.bitcoinj.core.Address.fromBase58(thinNetworkParameters, "15PVor133tRfjmHPspovsHtRPkfn4UAEQq");
+        final co.rsk.bitcoinj.core.LegacyAddress randomAddress =
+            co.rsk.bitcoinj.core.LegacyAddress.fromBase58(thinNetworkParameters, "15PVor133tRfjmHPspovsHtRPkfn4UAEQq");
         pegout.addOutput(co.rsk.bitcoinj.core.Coin.COIN, randomAddress);
         // also adding a change output to be more realistic
         pegout.addOutput(

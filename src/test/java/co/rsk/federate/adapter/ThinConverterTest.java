@@ -145,7 +145,7 @@ class ThinConverterTest {
         co.rsk.bitcoinj.core.BtcTransaction thinTx = new co.rsk.bitcoinj.core.BtcTransaction(bitcoinjThinParams);
         co.rsk.bitcoinj.script.Script script = new co.rsk.bitcoinj.script.Script(new byte[]{0});
         thinTx.addInput(createThinHash(), 1, script);
-        thinTx.addOutput(co.rsk.bitcoinj.core.Coin.CENT, co.rsk.bitcoinj.core.Address.fromP2SHHash(bitcoinjThinParams, userKey.getPubKeyHash()));
+        thinTx.addOutput(co.rsk.bitcoinj.core.Coin.CENT, co.rsk.bitcoinj.core.LegacyAddress.fromP2SHHash(bitcoinjThinParams, userKey.getPubKeyHash()));
         org.bitcoinj.core.Transaction originalTx = ThinConverter.toOriginalInstance(bitcoinjThinParams.getId(), thinTx);
         assertEquals(thinTx.getHash().toString(), originalTx.getTxId().toString());
         co.rsk.bitcoinj.core.BtcTransaction thinnTx2 = ThinConverter.toThinInstance(bitcoinjThinParams, originalTx);
@@ -155,7 +155,7 @@ class ThinConverterTest {
 
     @Test
     void toOriginalInstanceAddress() {
-        co.rsk.bitcoinj.core.Address thinAddress = co.rsk.bitcoinj.core.Address.fromP2SHHash(bitcoinjThinParams, userKey.getPubKeyHash());
+        co.rsk.bitcoinj.core.LegacyAddress thinAddress = co.rsk.bitcoinj.core.LegacyAddress.fromP2SHHash(bitcoinjThinParams, userKey.getPubKeyHash());
         org.bitcoinj.core.Address originalAddress = ThinConverter.toOriginalInstance(ThinConverter.toOriginalInstance(
             bitcoinjThinParams.getId()), thinAddress);
         assertEquals(thinAddress.toString(), originalAddress.toString());

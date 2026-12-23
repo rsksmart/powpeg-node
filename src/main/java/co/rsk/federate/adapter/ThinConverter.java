@@ -40,11 +40,11 @@ public class ThinConverter {
         return org.bitcoinj.core.NetworkParameters.fromID(btcParamsString);
     }
 
-    public static org.bitcoinj.core.Address toOriginalInstance(co.rsk.bitcoinj.core.NetworkParameters params, co.rsk.bitcoinj.core.Address address) {
+    public static org.bitcoinj.core.Address toOriginalInstance(co.rsk.bitcoinj.core.NetworkParameters params, co.rsk.bitcoinj.core.LegacyAddress address) {
         return org.bitcoinj.core.LegacyAddress.fromBase58(toOriginalInstance(params.getId()), address.toBase58());
     }
 
-    public static org.bitcoinj.core.Address toOriginalInstance(org.bitcoinj.core.NetworkParameters params, co.rsk.bitcoinj.core.Address address) {
+    public static org.bitcoinj.core.Address toOriginalInstance(org.bitcoinj.core.NetworkParameters params, co.rsk.bitcoinj.core.LegacyAddress address) {
         return org.bitcoinj.core.LegacyAddress.fromBase58(params, address.toBase58());
     }
 

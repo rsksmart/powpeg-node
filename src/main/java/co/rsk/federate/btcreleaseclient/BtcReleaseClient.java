@@ -55,8 +55,10 @@ import java.util.Set;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.PreDestroy;
+import org.bitcoinj.core.Address;
 import org.bitcoinj.core.LegacyAddress;
 import org.bitcoinj.core.NetworkParameters;
+import org.bitcoinj.core.SegwitAddress;
 import org.bitcoinj.core.PeerAddress;
 import org.bitcoinj.core.PeerGroup;
 import org.bitcoinj.core.Transaction;
@@ -542,11 +544,13 @@ public class BtcReleaseClient {
         Transaction signedBtcTxToBroadcast = ThinConverter.toOriginalInstance(bridgeConstants.getBtcParamsString(), signedBtcTx);
         peerGroup.broadcastTransaction(signedBtcTxToBroadcast);
         signedBtcTxToBroadcast.getOutputs().forEach(txo -> {
-            LegacyAddress destination = null;
+            Address destination = null;
             if (ScriptPattern.isP2SH(txo.getScriptPubKey())) {
                 destination = LegacyAddress.fromScriptHash(btcParams, ScriptPattern.extractHashFromP2SH(txo.getScriptPubKey()));
             } else if (ScriptPattern.isP2PKH(txo.getScriptPubKey())) {
                 destination = LegacyAddress.fromPubKeyHash(btcParams, ScriptPattern.extractHashFromP2PKH(txo.getScriptPubKey()));
+            } else if (ScriptPattern.isP2WH(txo.getScriptPubKey())) {
+                destination = SegwitAddress.fromHash(btcParams, ScriptPattern.extractHashFromP2WH(txo.getScriptPubKey()));
             }
             logger.info("Broadcasted {} to {} in pegoutBtcTxId {}", txo.getValue(), destination, signedBtcTxToBroadcast.getTxId());
         });
